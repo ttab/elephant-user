@@ -19,6 +19,14 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
 `user`. See
 [Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
 
+**Behaviour change (comments):** comment writes now subscribe the author and
+the newly mentioned users to the thread, for 14 days by default from their
+latest post or mention in it, so they hear the replies without a
+subscription to the document. Adjust the lifetime with
+`--thread-subscription-ttl`. A user can leave a thread with `Unsubscribe`
+naming the thread's subscription in `items`, which holds until they next post
+or are mentioned in it. See [Comments](docs/architecture.md#comments).
+
 **Migrations:**
 
 - `schema/007_notifications.sql` creates the notification feed tables:
@@ -77,6 +85,9 @@ Changes:
   `--notification-retention` (`NOTIFICATION_RETENTION`, default `4320h`, 180
   days), how long the cleaner keeps notification feed rows. The cleaner also
   deletes expired subscriptions. (#105)
+- New flag `--thread-subscription-ttl` (`THREAD_SUBSCRIPTION_TTL`, default
+  `336h`, 14 days), the lifetime of the thread subscription a comment write
+  makes for its author and mentioned users.
 - New flags `--stream-keepalive` (`STREAM_KEEPALIVE`, default `20s`), how
   long a stream stays quiet before a keepalive, `--stream-replay-default`
   (`STREAM_REPLAY_DEFAULT`, default `24h`), the replay window of a request

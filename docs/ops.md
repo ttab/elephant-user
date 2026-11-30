@@ -217,6 +217,13 @@ recipient's ids keep counting up after their old messages are gone. Consumers sh
 feed steps count what they delete in
 `elephant_user_cleaner_deletions_total{item}`.
 
+Comment writes create subscription rows of their own, one per author and
+mentioned user per thread, so `notification_subscription` grows with comment
+traffic and shrinks only as they expire after `THREAD_SUBSCRIPTION_TTL`. Watch
+the subscription deletions in `elephant_user_cleaner_deletions_total{item}`
+follow the comment volume, and the length of `ListSubscriptions` for a heavy
+commenter, to see that growth stays bounded.
+
 ### 5. A comment write
 
 ```
@@ -231,6 +238,7 @@ editor ── CreateComment(uuid, thread_uuid, document_uuid, payload) ──►
                           │     missing: INSERT ... ON CONFLICT DO NOTHING, lock again
                           │   INSERT comment ON CONFLICT DO NOTHING             ← retry? answer it
                           │   bump thread updated (reopen if resolved)
+                          │   upsert thread subscriptions: author + mentions     ← row writes, subject order
                           │   keys: document subscribers + mentions - actor
                           │   insertNotifications, created (then reopened)      ← sequence rows, sorted, last
                           │ COMMIT                                              ← feed rows commit with it
@@ -243,6 +251,14 @@ The weight here is outside the database: every comments RPC but
 is a slow comments API. Posts to one thread serialise on its row, which is
 microseconds. Nothing is retained or swept: comments and deleted comments stay
 until something else removes them.
+
+A post subscribes its author and the users it mentions to the thread for
+`THREAD_SUBSCRIPTION_TTL` (`--thread-subscription-ttl`, 14 days), refreshed
+on every later post or mention; an edit does the same for the newly
+mentioned. These are the only subscriptions the service makes itself, and
+the cleaner deletes them when they expire like any other. A post can
+deadlock with the cleaner sweeping the same expired rows; Postgres aborts
+one side and the post fails once with `internal`.
 
 ### 6. An ingested event, and the stream that delivers it
 
@@ -292,7 +308,7 @@ Everything is in Postgres and Postgres is authoritative for all of it.
 | `notification` | the feed: one row per event and key (user, unit or org uri), unique `(key, event_uuid)` | ids per key from `notification_sequence`; retention `NOTIFICATION_RETENTION` (180 days) |
 | `notification_sequence` | per-key id counters for `notification` | never cleaned |
 | `notification_cursor` | a subject's delivered position per key | moves forward only; set to the key's last sequence id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
-| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and doc only; `expires_at` null for permanent | expired rows deleted by the cleaner |
+| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and doc only; `expires_at` null for permanent | expired rows deleted by the cleaner; comment writes add thread subscriptions |
 | `document_schema`, `config_generation`, `config_generation_schema`, `deprecation` | schema configuration | exactly one generation is active |
 | `job_lock` | the cleaner lock | rows are transient |
 | `schema_version` | tern's migration marker | |

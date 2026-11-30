@@ -30,9 +30,10 @@ var _ CommentsStore = &PGStore{}
 // created, and one with another thread or payload is ErrCommentConflict.
 // Posting to a resolved thread reopens it.
 //
-// A post writes a created event to the feed, and a post that reopens the
-// thread a reopened event after it, see writeCommentEvents. A repeat writes
-// nothing.
+// A post subscribes its author and the users it mentions to the thread,
+// see subscribeToThread, and writes a created event to the feed, and a post
+// that reopens the thread a reopened event after it, see
+// writeCommentEvents. A repeat writes nothing.
 func (s *PGStore) CreateComment(
 	ctx context.Context, comment Comment,
 	documentUUID uuid.UUID, kind string,
@@ -54,7 +55,8 @@ func (s *PGStore) CreateComment(
 		written = 0
 
 		// The thread row lock is the only data row lock the post
-		// takes; the feed's sequence rows come after it, last. It
+		// takes; the thread subscription upserts follow it, and the
+		// feed's sequence rows come after those, last. It
 		// serialises posts to one thread, so the timestamp taken after
 		// it orders comments in commit order.
 		row, threadCreated, err := lockOrCreateThread(ctx, q,
@@ -126,6 +128,15 @@ func (s *PGStore) CreateComment(
 		}
 
 		thread, err = getThread(ctx, q, row.UUID)
+		if err != nil {
+			return err
+		}
+
+		// The author and the newly mentioned users hear the
+		// replies: plain row writes after the thread lock, before the
+		// keys are resolved, so the sequence rows stay the last locks.
+		err = s.subscribeToThread(ctx, q, row.DocumentUuid, row.UUID,
+			append([]string{comment.Author}, mentioned...))
 		if err != nil {
 			return err
 		}
@@ -275,9 +286,11 @@ func canonicalJSON(data []byte) ([]byte, error) {
 // the payload, otherwise ErrNotCommentAuthor; a deleted comment is
 // ErrCommentDeleted. Mentions are derived again from the new payload.
 //
-// An edit writes an updated event to the feed, addressed to the document's
-// subscribers and to the users the new payload mentions that the old one
-// did not.
+// An edit refreshes the author's thread subscription and subscribes the
+// users the new payload mentions that the old one did not, see
+// subscribeToThread. It writes an updated event to the feed, addressed to
+// the thread's and the document's subscribers and to those newly mentioned
+// users.
 func (s *PGStore) UpdateComment(
 	ctx context.Context, commentUUID uuid.UUID,
 	author string, payload json.RawMessage,
@@ -296,7 +309,8 @@ func (s *PGStore) UpdateComment(
 		q := postgres.New(tx)
 
 		// Locks the comment row, then the thread row when touching
-		// it, then the feed's sequence rows.
+		// it, then writes the thread subscriptions, then locks the
+		// feed's sequence rows.
 		row, err := lockComment(ctx, q, commentUUID)
 		if err != nil {
 			return err
@@ -337,13 +351,21 @@ func (s *PGStore) UpdateComment(
 			return err
 		}
 
+		added := newlyMentioned(row.Mentioned, mentioned)
+
+		err = s.subscribeToThread(ctx, q, thread.DocumentUUID, thread.UUID,
+			append([]string{author}, added...))
+		if err != nil {
+			return err
+		}
+
 		written, err = writeCommentEvents(ctx, q, commentChange{
 			Kind:         CommentEventKindUpdated,
 			DocumentUUID: thread.DocumentUUID,
 			ThreadUUID:   thread.UUID,
 			CommentUUID:  commentUUID,
 			Actor:        author,
-			Mentioned:    newlyMentioned(row.Mentioned, mentioned),
+			Mentioned:    added,
 		})
 
 		return err
@@ -574,6 +596,52 @@ func (s *PGStore) setThreadResolved(
 	return thread, nil
 }
 
+// subscribeToThread subscribes the subjects that are user uris to the
+// thread: the tuple (document, no kind prefix, the thread's uuid, not doc
+// only), expiring after the store's thread subscription TTL. An existing
+// subscription is refreshed by the upsert's rule, so a permanent or longer
+// one is never shortened. It runs inside the comment write's transaction
+// after the thread row is locked and before the feed's keys are resolved,
+// so the author's subscription exists when they are; the actor is removed
+// from the keys all the same. The upserts are row writes in subject order,
+// not locks the fan-out contends with.
+//
+// A mentioned user is subscribed without asking the repository whether
+// they may read the document, as a self-subscribe is: the rows the
+// subscription produces carry references, never content.
+func (s *PGStore) subscribeToThread(
+	ctx context.Context, q *postgres.Queries,
+	documentUUID uuid.UUID, threadUUID uuid.UUID, subjects []string,
+) error {
+	users := mentionedUsers(subjects)
+	if len(users) == 0 {
+		return nil
+	}
+
+	slices.Sort(users)
+	users = slices.Compact(users)
+
+	expires := time.Now().Add(s.threadSubscriptionTTL)
+
+	subs := make([]Subscription, len(users))
+
+	for i, subject := range users {
+		subs[i] = Subscription{
+			Subject:      subject,
+			DocumentUUID: documentUUID,
+			RefUUID:      threadUUID,
+			Expires:      &expires,
+		}
+	}
+
+	_, err := upsertSubscriptions(ctx, q, subs)
+	if err != nil {
+		return fmt.Errorf("subscribe to the thread: %w", err)
+	}
+
+	return nil
+}
+
 // commentChange is a comment write as the feed sees it. CommentUUID is the
 // nil uuid for a change to the thread itself. Mentioned holds the subjects
 // the write mentions newly: all of a new comment's mentions, the added ones
@@ -685,12 +753,9 @@ func commentEventRefs(change commentChange) []NotificationReference {
 // under: the document's subscribers that match the change's event and the
 // newly mentioned users, without the actor, who never gets a row for their
 // own change. A reader who is both gets one row, as the event is written
-// once.
-//
-// Thread participants (the thread's creator, its comment authors, the users
-// mentioned in it) are the open addition: if they become keys, they are a
-// query on the thread resolved next to the subscribers, before any sequence
-// row is locked.
+// once. Thread participants need nothing here: the writes subscribe them
+// to the thread (subscribeToThread), and the event's thread ref makes them
+// subscribers.
 func commentEventKeys(subscribers []string, change commentChange) []string {
 	keys := slices.Clone(subscribers)
 

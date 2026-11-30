@@ -332,8 +332,10 @@ keys and none is needed.
   there is none; with one it writes under that
   key alone, which may be a user, a unit or an org. The producer never learns
   who was subscribed.
-- Comment writes, under the document's matching subscribers and each newly
-  mentioned user, minus the actor (see [Comments](#comments)).
+- Comment writes, under the document's matching subscribers, which include
+  the thread's participants through the thread subscriptions the writes
+  make, and each newly mentioned user, minus the actor (see
+  [Comments](#comments)).
 
 `NotificationFamily` also names `settings`, `inbox` and `messages`, reserved
 for those families when they write rows next to their polls; until then the
@@ -372,7 +374,9 @@ units and orgs cannot. Expiry stops new rows for that subscriber and
 document; rows already written stay until retention, and the cleaner deletes
 the expired subscription. How long a subscription lives, and when a client
 makes one, is the client's policy: the service stores the item's TTL, until
-time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given.
+time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given. The
+one subscription the service makes itself is a comment write's thread
+subscription, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
 
 **The write path.** `insertNotifications` is the feed's one writer, called by
 `Ingest` through `InsertNotifications` in a transaction of its own and by the
@@ -423,7 +427,8 @@ are listed by `updated`. Why access, ids and deletes have this shape is
 [ADR-0002](adr/0002-comment-access-follows-the-repository-document.md).
 
 **A comment write locks at most one comment row, then the thread row, then
-only the feed's sequence rows.** `CreateComment` locks the thread with
+writes the thread subscriptions, then locks only the feed's sequence rows.**
+`CreateComment` locks the thread with
 `SELECT ... FOR UPDATE`, the only data row lock a post takes; when the
 thread does not exist yet it inserts it with `ON CONFLICT DO NOTHING` and
 locks it after, so two clients racing to create one thread both succeed and
@@ -441,7 +446,9 @@ author's or, with a flag the handler sets from `doc_admin`, anyone's, and
 deleting a deleted comment is a no-op. A delete keeps the row and its
 payload, but no read returns the payload or the mentions of a deleted
 comment. `ResolveThread` and `ReopenThread` lock the thread; resolving a
-resolved thread and reopening an open one change nothing. Every write that
+resolved thread and reopening an open one change nothing. A post or an edit
+then upserts its thread subscriptions (below), plain row writes in subject
+order that the fan-out never contends with. Every write that
 changes something then writes its feed rows (below), whose sequence rows are
 taken last, in sorted key order, after the thread lock, as the eventlog rule
 requires; a comment log, if one is added, takes its counter there too.
@@ -488,15 +495,15 @@ rows commit with the comment or not at all, and counts them in
 - **Keys** (`commentEventKeys`): the document's subscribers whose
   subscriptions match the event, plus each
   newly mentioned user, minus the actor, who never gets a row for their own
-  change. A reader who is both subscribed and mentioned gets one row, since
-  the event is written once under the union of the keys. Newly mentioned is
+  change. A reader who is both subscribed and mentioned, or subscribed to
+  both the document and the thread, gets one row, since the event is
+  written once under the union of the keys. Newly mentioned is
   every mention of a new comment and, on an edit, the mentions the old
   payload did not have; deletes, resolves and reopens address subscribers
   only. Only user uris (`isUserURI`) count as mentioned users here; a
   mention of anything else stays in the comment and reaches no key. Thread
-  participants (its creator, its authors, everyone mentioned in it) are not
-  keys yet; adding them means resolving them next to the subscribers,
-  before any sequence row is locked, and passing them to `commentEventKeys`.
+  participants need no keys of their own: they are subscribers, through the
+  thread subscriptions below, and the event's `thread` ref matches them.
 - **The event.** `document_uuid` is the thread's document. `document_type`
   is empty: threads do not store their document's type and `CreateComment`
   does not carry it. The actor is the caller's subject. A `mention` ref
@@ -507,6 +514,44 @@ rows commit with the comment or not at all, and counts them in
   users the write mentions newly. As a side effect, a subscription whose
   `ref_uuid` is a user's uuidv5 matches that user's mention events on the
   document; this is harmless and not a supported feature. No meta.
+
+**Comment writes subscribe their participants to the thread.** A post
+subscribes its author and the users it newly mentions, an edit subscribes
+the newly mentioned and refreshes the author, each to the tuple
+`(document, "", thread uuid, false)`: the thread subscription, which matches
+every event carrying the thread's ref (`subscribeToThread`). A delete, a
+resolve, a reopen and a retried post subscribe nobody. Only user uris are
+subscribed, and a mentioned user without a document access check, like a
+self-subscribe, since the rows carry references only. A thread subscription
+expires `THREAD_SUBSCRIPTION_TTL` (14 days) after the subject's latest post
+or mention in the thread, refreshed by the subscribe rule ("permanent wins,
+else the later expiry"), so a permanent or longer subscription to the same
+tuple is never shortened, and it is never permanent itself. The upserts run
+in the write's transaction after the thread row and before the keys are
+resolved, so the author's own subscription exists at resolution and the
+actor is removed from the keys as before. The cleaner sweeps expired
+subscriptions in its own order, so it can deadlock with a post refreshing
+the same rows; Postgres aborts one side, and the post fails once with
+`internal` and succeeds on retry.
+
+What this means in practice, so that the policy can be adjusted later:
+
+- An explicit unsubscribe from the thread holds only until the person posts
+  in it or is mentioned in it again. Declining for good would need a mute,
+  which the feed does not have yet.
+- A mention always reaches its user for that one event through the key,
+  subscribed or not; the subscription only decides whether they hear the
+  replies.
+- The thread's creator needs nothing of their own: posting the first
+  comment subscribes them as its author.
+- A resolve or a document deletion does not end the subscriptions; the TTL
+  does.
+
+The TTL is the starting point rather than a permanent subscription because
+going permanent would mean rows the cleaner never removes, a resolve and a
+document deletion that have to unsubscribe the participants, a migration to
+invent expiries if the choice ever has to be undone, and a mute as the only
+way to decline.
 
 The handlers (`internal/comments_service.go`) check access before they
 touch the store: the document a thread is on decides who may read and write

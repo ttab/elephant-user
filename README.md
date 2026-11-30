@@ -207,6 +207,7 @@ Provided by elephantine's `AuthenticationCLIFlags`.
 | Flag | Env | Default | What it does |
 |---|---|---|---|
 | `--subscription-ttl` | `SUBSCRIPTION_TTL` | `24h` | How long a notification subscription lives when its item gives no TTL, until time or permanent flag. Subscribing again refreshes it. |
+| `--thread-subscription-ttl` | `THREAD_SUBSCRIPTION_TTL` | `336h` (14 days) | How long a comment write's thread subscription for its author and mentioned users lives, counted from their latest post or mention in the thread. Never permanent. |
 | `--stream-keepalive` | `STREAM_KEEPALIVE` | `20s` | How long a notification stream stays quiet before the server sends a keepalive. Keep it under the ingress idle timeout, 60 s on the ALB. |
 | `--stream-replay-default` | `STREAM_REPLAY_DEFAULT` | `24h` | The replay window of a `Stream` request whose `replay_window_seconds` is 0. |
 | `--stream-replay-max` | `STREAM_REPLAY_MAX` | `168h` (7 days) | The longest replay window a `Stream` request may ask for; a longer one gets this. |
@@ -233,8 +234,8 @@ the `/twirp/` mount, waits for the next major release and for
 `NotificationsService.Stream`, which is served; the `Messages` RPC shapes stay
 frozen until the clients have moved to it.
 
-**More of the feed.** Comment writes reach the document's subscribers and
-the users they mention, but not a thread's other participants. Settings,
+**More of the feed.** Comment writes reach the document's subscribers, the
+users they mention and the thread's participants. Settings,
 inbox and system messages write no feed rows yet, so unit and org keys only get rows from an
 `Ingest` that names them. Feed rows have no read state. Each is a later
 change; [ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says

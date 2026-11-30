@@ -114,6 +114,14 @@ subscriber gives no lifetime of its own.`,
 				Value:   internal.DefaultSubscriptionTTL,
 			},
 			&cli.DurationFlag{
+				Name: "thread-subscription-ttl",
+				Usage: `How long the comment thread subscription of an author
+or a mentioned user lives, counted from their latest post or mention in the
+thread. Never permanent.`,
+				Sources: cli.EnvVars("THREAD_SUBSCRIPTION_TTL"),
+				Value:   internal.DefaultThreadSubscriptionTTL,
+			},
+			&cli.DurationFlag{
 				Name: "notification-retention",
 				Usage: `How old a notification gets before the cleaner removes
 it.`,
@@ -183,6 +191,7 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 		dbMaxConns          = cmd.Int("db-max-conns")
 		repoEndpoint        = cmd.String("repository-endpoint")
 		subscriptionTTL     = cmd.Duration("subscription-ttl")
+		threadTTL           = cmd.Duration("thread-subscription-ttl")
 		retention           = cmd.Duration("notification-retention")
 		streamKeepalive     = cmd.Duration("stream-keepalive")
 		streamReplayDefault = cmd.Duration("stream-replay-default")
@@ -195,6 +204,10 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 
 	if subscriptionTTL <= 0 {
 		return fmt.Errorf("subscription-ttl must be positive, got %s", subscriptionTTL)
+	}
+
+	if threadTTL <= 0 {
+		return fmt.Errorf("thread-subscription-ttl must be positive, got %s", threadTTL)
 	}
 
 	if retention <= 0 {
@@ -268,6 +281,7 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 
 	store := internal.NewPGStore(logger, dbpool, metrics,
 		internal.WithSubscriptionTTL(subscriptionTTL),
+		internal.WithThreadSubscriptionTTL(threadTTL),
 		internal.WithNotificationRetention(retention))
 
 	validator, err := internal.NewValidator(ctx, logger, store, metrics)

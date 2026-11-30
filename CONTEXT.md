@@ -230,6 +230,13 @@ without refs, so that it hears of the document and not of every thread on
 it. It cannot also name a ref.
 _Avoid_: Document-level subscription (every subscription is to a document)
 
+**Thread subscription**:
+A subscription narrowed to a comment thread's uuid as its ref, which the
+service makes itself for a thread's author and the users mentioned in it,
+so that they hear the replies. It expires some time after the person's
+latest post or mention in the thread and is never permanent.
+_Avoid_: Participation, following a thread
+
 **Replay window**:
 How far back a notification stream sends rows after its cursors when it
 opens, asked for in the request and capped by the service.

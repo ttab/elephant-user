@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -359,45 +360,66 @@ func (s *PGStore) Subscribe(
 		byKey[sub.Key()] = sub
 	}
 
-	// Upsert in key order so that two subscribes of one subject to
-	// overlapping subscriptions lock the rows in the same order.
-	subs := slices.SortedFunc(maps.Values(byKey),
-		func(a, b Subscription) int {
-			return compareSubscriptionKeys(a.Key(), b.Key())
-		})
-
-	stored := make([]Subscription, len(subs))
+	var stored []Subscription
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
-		q := postgres.New(tx)
-
-		for i, sub := range subs {
-			row, err := q.UpsertSubscription(ctx, postgres.UpsertSubscriptionParams{
-				Subject:      sub.Subject,
-				DocumentUuid: sub.DocumentUUID,
-				KindPrefix:   sub.KindPrefix,
-				RefUuid:      sub.RefUUID,
-				DocOnly:      sub.DocOnly,
-				ExpiresAt:    pg.PTime(sub.Expires),
-			})
-			if err != nil {
-				return fmt.Errorf("upsert subscription: %w", err)
-			}
-
-			stored[i] = Subscription{
-				Subject:      row.Subject,
-				DocumentUUID: row.DocumentUuid,
-				KindPrefix:   row.KindPrefix,
-				RefUUID:      row.RefUuid,
-				DocOnly:      row.DocOnly,
-				Expires:      timePointer(row.ExpiresAt),
-			}
+		rows, err := upsertSubscriptions(ctx, postgres.New(tx),
+			slices.Collect(maps.Values(byKey)))
+		if err != nil {
+			return err
 		}
+
+		stored = rows
 
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	return stored, nil
+}
+
+// upsertSubscriptions writes the subscriptions inside the caller's
+// transaction and returns them as stored, in the order it wrote them: by
+// subject, then by key. The order makes two writers with overlapping
+// subscriptions lock the rows in the same order. An existing subscription
+// is refreshed rather than replaced: a permanent one stays permanent, and
+// an expiring one keeps the later of the two expiries.
+func upsertSubscriptions(
+	ctx context.Context, q *postgres.Queries, subs []Subscription,
+) ([]Subscription, error) {
+	sorted := slices.SortedFunc(slices.Values(subs),
+		func(a, b Subscription) int {
+			return cmp.Or(
+				cmp.Compare(a.Subject, b.Subject),
+				compareSubscriptionKeys(a.Key(), b.Key()),
+			)
+		})
+
+	stored := make([]Subscription, len(sorted))
+
+	for i, sub := range sorted {
+		row, err := q.UpsertSubscription(ctx, postgres.UpsertSubscriptionParams{
+			Subject:      sub.Subject,
+			DocumentUuid: sub.DocumentUUID,
+			KindPrefix:   sub.KindPrefix,
+			RefUuid:      sub.RefUUID,
+			DocOnly:      sub.DocOnly,
+			ExpiresAt:    pg.PTime(sub.Expires),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("upsert subscription: %w", err)
+		}
+
+		stored[i] = Subscription{
+			Subject:      row.Subject,
+			DocumentUUID: row.DocumentUuid,
+			KindPrefix:   row.KindPrefix,
+			RefUUID:      row.RefUuid,
+			DocOnly:      row.DocOnly,
+			Expires:      timePointer(row.ExpiresAt),
+		}
 	}
 
 	return stored, nil

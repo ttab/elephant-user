@@ -13,6 +13,11 @@ import (
 // subscriber gives no lifetime of its own.
 const DefaultSubscriptionTTL = 24 * time.Hour
 
+// DefaultThreadSubscriptionTTL is how long a thread subscription made by a
+// comment write lives: 14 days from the subject's latest post or mention
+// in the thread.
+const DefaultThreadSubscriptionTTL = 14 * 24 * time.Hour
+
 // DefaultNotificationRetention is how long the cleaner keeps feed rows: six
 // months, like the inbox.
 const DefaultNotificationRetention = 180 * 24 * time.Hour
