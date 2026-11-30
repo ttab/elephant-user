@@ -71,6 +71,10 @@ Changes:
   the key sends it ahead of the new row, and a reconnect makes every open
   stream re-read its keys. Delivery is at-least-once, and a client ignores a
   row at or below the last id it has seen for the key.
+- A post that reopened a resolved thread could deadlock with another feed
+  write, failing one of the two as `internal`, when a subscription to the
+  document committed while the post was being written. Both feed events of
+  such a post now go to the same subscribers, and both writes succeed.
 - Dependency upgrades: elephant-api to v0.30.0, the release carrying the
   `NotificationsService` and dropping `WaitForComments`. (#106)
 

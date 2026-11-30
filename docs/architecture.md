@@ -454,10 +454,11 @@ rows commit with the comment or not at all, and counts them in
   comment and the reopen, and writes two events in the one transaction:
   `created`, then `reopened` with its own `event_uuid`, so a client that
   follows thread state reads the reopen by its kind, as it would an explicit
-  `ReopenThread`. `created` goes first because its keys are a superset of
-  the reopen's, so the second fan-out takes no sequence row the first did not
-  and the sorted lock order holds; under each key the `created` row has the
-  lower id. A repeated post, a repeated delete and a resolve or reopen that
+  `ReopenThread`. The document's subscribers are read once for both events,
+  and `created` goes first because its keys are then a superset of the
+  reopen's, so the second fan-out takes no sequence row the first did not
+  and the sorted lock order holds, even when a subscription commits between
+  the two; under each key the `created` row has the lower id. A repeated post, a repeated delete and a resolve or reopen that
   changes nothing write no event.
 - **Keys** (`commentEventKeys`): the document's live subscribers, plus each
   newly mentioned user, minus the actor, who never gets a row for their own
@@ -468,8 +469,8 @@ rows commit with the comment or not at all, and counts them in
   only. Only user uris (`isUserURI`) count as mentioned users here; a
   mention of anything else stays in the comment and reaches no key. Thread
   participants (its creator, its authors, everyone mentioned in it) are not
-  keys yet; adding them is a change in `commentEventKeys`, which takes the
-  thread and the transaction for it.
+  keys yet; adding them means reading them once per write, next to the
+  subscribers, and passing them to `commentEventKeys`.
 - **The event.** `document_uuid` is the thread's document. `document_type`
   is empty: threads do not store their document's type and `CreateComment`
   does not carry it. The actor is the caller's subject. A `mention` ref
