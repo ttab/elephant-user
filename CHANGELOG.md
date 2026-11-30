@@ -66,6 +66,11 @@ Changes:
   [docs/observability.md](docs/observability.md#notification-feed). The first
   stage rollout of the stream should be watched from a browser; see
   [long-lived connections](docs/ops.md#long-lived-connections). (#107)
+- A stream no longer loses a row whose wakeup it missed, while its LISTEN
+  connection was reconnecting or in the moment it opened: the next wakeup on
+  the key sends it ahead of the new row, and a reconnect makes every open
+  stream re-read its keys. Delivery is at-least-once, and a client ignores a
+  row at or below the last id it has seen for the key.
 - Dependency upgrades: elephant-api to v0.30.0, the release carrying the
   `NotificationsService` and dropping `WaitForComments`. (#106)
 

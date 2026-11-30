@@ -87,6 +87,10 @@ func (s *NotificationsService) replayWindow(seconds int64) time.Duration {
 // two pods holding streams for one subject both push. It ends only when
 // its context does: on token expiry, a drain or the client going away, and
 // it returns the context's cause, never nil.
+//
+// Delivery is at-least-once: a row can reach a client twice, from two
+// streams of one subject or from a re-read, and a client ignores a row at
+// or below the last id it has seen for the key.
 func (s *NotificationsService) Stream(
 	ctx context.Context, req *connect.Request[userv1.StreamRequest],
 	stream *connect.ServerStream[userv1.StreamResponse],
@@ -130,6 +134,22 @@ func (s *NotificationsService) Stream(
 	return ns.run(ctx)
 }
 
+// RereadStreams makes every open stream on this pod re-read all of its keys
+// from its positions, the way it recovers from a dropped wakeup. It is the
+// LISTEN subscriber's reconnect hook, see pg.WithOnReconnect: notifies sent
+// while the connection was down are lost, and the re-read pushes the rows
+// they announced. It sends the reread sentinel, an event with an empty key,
+// in-process through the fan-out, whose listeners are the open streams;
+// nothing goes through Postgres.
+func (s *NotificationsService) RereadStreams(_ context.Context) error {
+	err := s.notifications.Notify(NotificationEvent{})
+	if err != nil {
+		return fmt.Errorf("signal the notification streams: %w", err)
+	}
+
+	return nil
+}
+
 // notificationStream is the state of one open stream. positions is the
 // highest id this stream has pushed or skipped per key; it starts at the
 // subject's cursor and moves forward with every push. It is the stream's
@@ -148,8 +168,9 @@ type notificationStream struct {
 	keepalive *time.Timer
 
 	wakeups chan NotificationEvent
-	// overflow is signalled, and overflowed set, when a wakeup did not
-	// fit in wakeups and was dropped.
+	// overflow is signalled, and overflowed set, when the stream has to
+	// re-read its keys: a wakeup did not fit in wakeups and was dropped,
+	// or the LISTEN connection reconnected.
 	overflow   chan struct{}
 	overflowed atomic.Bool
 }
@@ -169,8 +190,9 @@ func (ns *notificationStream) run(ctx context.Context) error {
 	// then skipped by its position. The listener registers on its own
 	// goroutine while the replay reads the cursors, so a row committed
 	// before it has registered and after the replay read its key is not
-	// announced: the window the long-polls have, and the next stream's
-	// replay delivers the row.
+	// announced. The stream still pushes it: the next wakeup on the key
+	// reads forward from the stream's position, and so does the re-read
+	// after a LISTEN reconnect.
 	listening.Go(func() {
 		ns.listen(listenCtx)
 	})
@@ -229,6 +251,15 @@ func (ns *notificationStream) run(ctx context.Context) error {
 func (ns *notificationStream) listen(ctx context.Context) {
 	ns.service.notifications.Listen(ctx, make(chan NotificationEvent),
 		func(e NotificationEvent) bool {
+			// The reread sentinel from RereadStreams, an event with
+			// an empty key, flags a re-read without touching the
+			// wakeup channel, so a full channel cannot drop it.
+			if e.Key == "" {
+				ns.requestReread()
+
+				return false
+			}
+
 			if !slices.Contains(ns.keys, e.Key) {
 				return false
 			}
@@ -236,17 +267,23 @@ func (ns *notificationStream) listen(ctx context.Context) {
 			select {
 			case ns.wakeups <- e:
 			default:
-				ns.overflowed.Store(true)
 				ns.service.metrics.StreamWakeupsDropped.Inc()
-
-				select {
-				case ns.overflow <- struct{}{}:
-				default:
-				}
+				ns.requestReread()
 			}
 
 			return false
 		})
+}
+
+// requestReread flags the stream to re-read all of its keys and wakes its
+// loop. Safe to call from any goroutine.
+func (ns *notificationStream) requestReread() {
+	ns.overflowed.Store(true)
+
+	select {
+	case ns.overflow <- struct{}{}:
+	default:
+	}
 }
 
 // replay pushes, key by key in sorted key order and in id order within a
@@ -341,8 +378,8 @@ func (ns *notificationStream) pushAfterPosition(
 	}
 }
 
-// recoverOverflow catches up after dropped wakeups, if there were any,
-// with the replay's read from each key's position. The floor is the
+// recoverOverflow catches up after dropped wakeups or a LISTEN reconnect,
+// if there was one, with the replay's read from each key's position. The floor is the
 // replay's too: without it a subject whose old rows the window excluded
 // would be sent all of them.
 func (ns *notificationStream) recoverOverflow(ctx context.Context) error {
@@ -360,8 +397,11 @@ func (ns *notificationStream) recoverOverflow(ctx context.Context) error {
 	return nil
 }
 
-// pushLive pushes the row a wakeup names, unless the stream is already
-// past it. A row that is gone, deleted by the cleaner, is skipped.
+// pushLive pushes, unless the stream is already past the row a wakeup
+// names, every row of the wakeup's key after the stream's position. That is
+// usually the one row the wakeup names; a row whose wakeup never reached
+// the stream goes out ahead of it. A row that is gone, deleted by the
+// cleaner, is not read and so not pushed.
 func (ns *notificationStream) pushLive(
 	ctx context.Context, e NotificationEvent,
 ) error {
@@ -369,17 +409,7 @@ func (ns *notificationStream) pushLive(
 		return nil
 	}
 
-	rows, err := ns.service.store.ListNotificationsAfterID(
-		ctx, e.Key, e.ID-1, time.Time{}, 1)
-	if err != nil {
-		return ns.failure(ctx, "read the notification", err)
-	}
-
-	if len(rows) == 0 || rows[0].ID != e.ID {
-		return nil
-	}
-
-	return ns.push(ctx, rows[0], StreamPushLive)
+	return ns.pushAfterPosition(ctx, e.Key, StreamPushLive)
 }
 
 // push sends a row, then moves the stream's position and the subject's

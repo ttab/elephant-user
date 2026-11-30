@@ -372,8 +372,10 @@ It is a separate table from the sequence on purpose: writes lock the
 sequence, delivery bumps the cursor, and the two never share a row, so
 delivery never contends with a write. How a stream uses it is under
 [The notification stream](#the-notification-stream). A client lists with
-`ListNotifications` on start, then opens the stream, and drops any row it has
-already seen; there are no acks.
+`ListNotifications` on start, then opens the stream; there are no acks.
+Delivery is at-least-once: a row can arrive twice, from the list and the
+stream or from two streams, and a client ignores a row at or below the last
+id it has seen for that key.
 
 Rows are kept for `NOTIFICATION_RETENTION` (180 days) and the sequence rows
 for ever, so a key's ids never restart (see
@@ -538,20 +540,30 @@ arrived is a missed toast, not a lost row: the client lists on start.
 
 **Live.** A wakeup `{key, id}` for a key in the stream's set is queued for the
 stream, up to 64; one at or below the stream's position is ignored, and
-otherwise the handler reads that one row by key and id and sends it. Delivery
-is driven by the payload, not by a cursor scan: every pod's LISTEN receives
-every wakeup, so two pods holding streams for one subject both send. The fan-out drops a wakeup that
-does not fit without telling anyone, so the stream's filter queues the wakeup
-itself and, when the queue is full, counts the drop in
-`elephant_user_stream_wakeups_dropped_total` and flags it. Before the next
-wakeup is handled, the stream re-reads each key from its position, the
-replay's read with the same window floor, so a dropped row is sent before
-anything after it moves the position past it. The listener registers on its
-own goroutine while the replay starts, so a row committed in the gap before
-it registers and after the replay read its key is not announced; that is the
-long-polls' window, and the next stream's replay sends the row. A row written
-while this replica's LISTEN connection is down is not announced either, and
-reaches the client the same way.
+otherwise the handler reads the key forward from the stream's position, the
+replay's read with the same window floor, and sends what it finds. That is
+usually the one row the wakeup names; a row of the same key whose wakeup
+never reached the stream goes out ahead of it, so a missed wakeup delays a
+row until the next wakeup on its key and never loses it. Every pod's LISTEN
+receives every wakeup, so two pods holding streams for one subject both
+send. The fan-out drops a wakeup that does not fit without telling anyone,
+so the stream's filter queues the wakeup itself and, when the queue is full,
+counts the drop in `elephant_user_stream_wakeups_dropped_total` and flags
+it. Before the next wakeup is handled, the stream re-reads every key from its
+position, so a dropped row on a key that sees no further wakeup is sent too.
+The listener registers on its own goroutine while the replay starts, so a
+row committed in the gap before it registers and after the replay read its
+key is not announced; the next wakeup on the key sends it.
+
+**Reconnect.** Notifies sent while the replica's LISTEN connection is down
+are lost. The subscriber calls `RereadStreams` on every reconnect
+(`pg.WithOnReconnect`), which sends a sentinel event with an empty key
+in-process through the `Notifications` fan-out; every open stream on the
+replica takes it as a flag, the way it flags a dropped wakeup, and re-reads
+all of its keys. The hook runs before
+the new LISTEN is in place, so a row committed between a stream's re-read and
+the LISTEN going live waits for the next wakeup on its key, or the next
+stream's replay.
 
 **Keepalive.** A timer started after the replay and restarted on every send
 sends a `Keepalive` with the server time, RFC3339 with fractional seconds,
@@ -610,7 +622,9 @@ it at commit and discards it on rollback. **LISTEN is a session-level command
 and does not survive PgBouncer's transaction pooling**, which is why the
 subscriber is bound to the direct pool while queries may go through the
 bouncer. The subscriber pings itself every 5 minutes and reconnects after
-7 minutes of silence; a fully dead connection is therefore self-healing, and
+7 minutes of silence, and calls the notification streams' re-read on every
+reconnect (see [The notification stream](#the-notification-stream)); a fully
+dead connection is therefore self-healing, and
 consumers never depend on notifications for correctness — every poller
 re-reads, and the validator rechecks every 5 minutes.
 

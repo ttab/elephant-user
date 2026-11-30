@@ -621,8 +621,9 @@ producer's client holds `user_notify`.
 
 The streams on a replica are not being woken: its LISTEN connection is down
 or flapping, the same failure that pins long-polls at their timeout. Rows are
-written and listed; only the push is missing, and the next stream's replay
-sends what it missed.
+written and listed; only the push is missing. Each reconnect makes the open
+streams re-read their keys, so what was missed is sent once the connection is
+back.
 
 Signal: `elephant_user_stream_notifications_sent_total{reason="live"}` flat
 while `elephant_user_notifications_written_total` counts and streams are open;
@@ -740,11 +741,11 @@ unauthenticated and internal only.
 - **Another tab does not see a read-state change until it re-lists.**
   `inbox_state_update` is emitted but nothing delivers it to clients; the
   notification stream carries feed rows only.
-- **A notification missed live is not resent on the open stream.** A row
-  written while a replica's LISTEN connection is down, or in the moment
-  before a new stream's listener registers, is not pushed; the client sees it
-  in its next list, and the next stream's replay sends it unless a later row
-  under the same key moved the cursor past it.
+- **A notification missed live waits for the next one.** A row whose wakeup
+  never reached a stream, written in the moment before a new stream's
+  listener registers or between a LISTEN reconnect's re-read and the new
+  LISTEN, is pushed with the next wakeup on its key or by the next stream's
+  replay, not on its own.
 - **Thread participants get nothing.** A comment write reaches the
   document's subscribers and the users it newly mentions; a thread's creator
   and earlier authors get a row only if they are subscribed to the document.

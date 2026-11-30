@@ -2,6 +2,7 @@ package internal_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-user/internal"
 	"github.com/ttab/elephantine/test"
@@ -447,4 +450,213 @@ func TestNotificationsStreamDrain(t *testing.T) {
 
 	test.IsRPCError(t, stream.ended(t, streamTimeout),
 		connect.CodeUnavailable)
+}
+
+// insertSilentRow writes a row for the event under the key the way the
+// store does, taking its id from the key's sequence, but sends no wakeup:
+// a row whose notify never reached the stream.
+func insertSilentRow(
+	t *testing.T, eu TestElephantUser, key string, event string,
+) int64 {
+	t.Helper()
+
+	ctx := t.Context()
+
+	tx, err := eu.DB.Begin(ctx)
+	test.Mustf(t, err, "begin the silent write")
+
+	defer func() {
+		err := tx.Rollback(context.Background())
+		if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the silent write: %v", err)
+		}
+	}()
+
+	var id int64
+
+	err = tx.QueryRow(ctx,
+		`INSERT INTO notification_sequence (key, last_id) VALUES ($1, 1)
+		 ON CONFLICT (key) DO UPDATE
+		 SET last_id = notification_sequence.last_id + 1
+		 RETURNING last_id`, key).Scan(&id)
+	test.Mustf(t, err, "advance the sequence of %s", key)
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO notification (
+		   key, id, kind, document_uuid, document_type, actor,
+		   event_uuid, created
+		 ) VALUES ($1, $2, 'se.tt.wires.updated',
+		   'a5000000-0000-4000-8000-000000000001', 'tt/wire',
+		   'core://application/test', $3, now())`, key, id, event)
+	test.Mustf(t, err, "insert the silent row for %s", event)
+
+	err = tx.Commit(ctx)
+	test.Mustf(t, err, "commit the silent write")
+
+	return id
+}
+
+// waitForKeepalive waits for a keepalive, which the stream only sends once
+// its replay is done.
+func (r *streamReader) waitForKeepalive(t *testing.T) {
+	t.Helper()
+
+	select {
+	case <-r.keepalives:
+	case <-r.done:
+		t.Fatalf("the stream ended waiting for a keepalive: %v", r.err)
+	case <-time.After(streamTimeout):
+		t.Fatal("no keepalive on the stream")
+	}
+}
+
+// TestNotificationsStreamMissedWakeup covers rows whose wakeup never
+// reached the stream: the next wakeup on the key pushes them ahead of its
+// own row, a LISTEN reconnect re-reads every key, and a new stream does
+// not deliver any of them again.
+func TestNotificationsStreamMissedWakeup(t *testing.T) {
+	eu := startElephantUser(t,
+		internal.WithStreamKeepalive(100*time.Millisecond))
+	ctx := t.Context()
+
+	const gina = "core://user/gina"
+
+	ginaCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("gina", "user", "")))
+
+	stream := openStream(ginaCtx, t, eu, &userv1.StreamRequest{})
+	stream.waitForKeepalive(t)
+
+	missed := insertSilentRow(t, eu, gina, streamEvent(40))
+	stream.quiet(t)
+
+	announced := insertRow(t, eu, gina, streamEvent(41))
+	test.Equalf(t, missed+1, announced.ID, "consecutive ids")
+
+	expectStrings(t, []string{streamEvent(40), streamEvent(41)},
+		stream.rowsInOrder(t, 2), "the missed row goes out ahead of the announced one")
+	stream.quiet(t)
+
+	// A reconnect re-reads the keys. The subscriber waits five seconds
+	// before it reconnects, so the row takes longer than a wakeup.
+	insertSilentRow(t, eu, gina, streamEvent(42))
+	stream.quiet(t)
+
+	eu.Subscriber.Bounce()
+
+	select {
+	case n := <-stream.rows:
+		test.Equalf(t, streamEvent(42), n.EventUuid, "the row re-read on reconnect")
+	case <-stream.done:
+		t.Fatalf("the stream ended waiting for the re-read: %v", stream.err)
+	case <-time.After(4 * streamTimeout):
+		t.Fatal("no row re-read after the reconnect")
+	}
+
+	stream.quiet(t)
+	stream.cancel()
+	test.IsRPCError(t, stream.ended(t, streamTimeout), connect.CodeCanceled)
+
+	cursors, err := eu.Store.GetNotificationCursors(ctx, gina)
+	test.Mustf(t, err, "read gina's cursors")
+	test.Equalf(t, announced.ID+1, cursors[gina], "cursor at the re-read row")
+
+	// A new stream starts after everything the first one pushed.
+	stream = openStream(ginaCtx, t, eu, &userv1.StreamRequest{})
+	stream.waitForKeepalive(t)
+	stream.quiet(t)
+}
+
+// TestNotificationsStreamOverflow fills a stream's wakeup buffer while the
+// stream is held up, and checks that the wakeups that did not fit are
+// counted and that every row still goes out once, in id order.
+func TestNotificationsStreamOverflow(t *testing.T) {
+	eu := startElephantUser(t,
+		internal.WithStreamKeepalive(100*time.Millisecond))
+	ctx := t.Context()
+
+	const (
+		hugo    = "core://user/hugo"
+		buffer  = 64
+		dropped = 16
+	)
+
+	hugoCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("hugo", "user", "")))
+
+	stream := openStream(hugoCtx, t, eu, &userv1.StreamRequest{})
+	stream.waitForKeepalive(t)
+
+	// A first live row gives hugo a cursor row to hold.
+	first := insertRow(t, eu, hugo, streamEvent(50))
+	test.Equalf(t, streamEvent(50), stream.row(t).EventUuid, "the first row")
+
+	deadline := time.Now().Add(streamTimeout)
+
+	for {
+		cursors, err := eu.Store.GetNotificationCursors(ctx, hugo)
+		test.Mustf(t, err, "read hugo's cursors")
+
+		if cursors[hugo] == first.ID {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the cursor did not reach the first row")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Hold the cursor row: the stream sends the next row and then waits
+	// to bump the cursor, with its loop stopped.
+	tx, err := eu.DB.Begin(ctx)
+	test.Mustf(t, err, "begin the cursor holder")
+
+	defer func() {
+		err := tx.Rollback(context.Background())
+		if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the cursor holder: %v", err)
+		}
+	}()
+
+	_, err = tx.Exec(ctx,
+		`SELECT position FROM notification_cursor
+		 WHERE subject = $1 AND key = $1 FOR UPDATE`, hugo)
+	test.Mustf(t, err, "lock the cursor row")
+
+	insertRow(t, eu, hugo, streamEvent(51))
+	test.Equalf(t, streamEvent(51), stream.row(t).EventUuid, "the held row")
+
+	want := []string{}
+
+	for i := range buffer + dropped {
+		event := streamEvent(100 + i)
+
+		insertRow(t, eu, hugo, event)
+
+		want = append(want, event)
+	}
+
+	deadline = time.Now().Add(streamTimeout)
+
+	for testutil.ToFloat64(eu.Metrics.StreamWakeupsDropped) < dropped {
+		if time.Now().After(deadline) {
+			t.Fatalf("%v wakeups dropped, want %d",
+				testutil.ToFloat64(eu.Metrics.StreamWakeupsDropped), dropped)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	err = tx.Commit(ctx)
+	test.Mustf(t, err, "release the cursor row")
+
+	expectStrings(t, want, stream.rowsInOrder(t, len(want)),
+		"every row once, in id order")
+	stream.quiet(t)
+
+	test.Equalf(t, float64(dropped),
+		testutil.ToFloat64(eu.Metrics.StreamWakeupsDropped),
+		"wakeups dropped")
 }

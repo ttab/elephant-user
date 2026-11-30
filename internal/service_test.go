@@ -26,6 +26,7 @@ import (
 	"github.com/ttab/elephant-user/internal"
 	"github.com/ttab/elephant-user/schema"
 	"github.com/ttab/elephantine"
+	"github.com/ttab/elephantine/pg"
 	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/elephantine/test"
 	"github.com/ttab/eltest"
@@ -411,6 +412,8 @@ type TestElephantUser struct {
 	// DB is the test database, for tests that hold locks or inspect
 	// rows behind the store's back.
 	DB *pgxpool.Pool
+	// Subscriber is the LISTEN subscriber, for tests that bounce it.
+	Subscriber *pg.Subscriber
 	// StopApplication cancels the context the application runs with,
 	// the way a deploy's SIGTERM ends it: open streams are drained while
 	// the test server keeps its connections. The cleanup still waits
@@ -543,16 +546,6 @@ func startElephantUser(
 
 	store := internal.NewPGStore(logger, dbpool, metrics)
 
-	subscriber := store.NewSubscriber(dbpool)
-
-	go func() {
-		err := subscriber.Run(ctx)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			logger.Error("pg subscriber stopped",
-				elephantine.LogKeyError, err)
-		}
-	}()
-
 	// Seed the embedded schemas before constructing the validator so
 	// that its initial load picks them up.
 	_, err = store.RegisterConfigGeneration(ctx,
@@ -590,6 +583,17 @@ func startElephantUser(
 	notificationsService := internal.NewNotificationsService(
 		logger, store, store.Notifications, documentPermissions, metrics,
 		opts...)
+
+	subscriber := store.NewSubscriber(dbpool,
+		pg.WithOnReconnect(notificationsService.RereadStreams))
+
+	go func() {
+		err := subscriber.Run(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("pg subscriber stopped",
+				elephantine.LogKeyError, err)
+		}
+	}()
 
 	// Run blocks until the test ends, as it does in production: its
 	// return would start the stream drain. Its context is the test's
@@ -669,6 +673,7 @@ func startElephantUser(
 		Registry:        reg,
 		Metrics:         metrics,
 		DB:              dbpool,
+		Subscriber:      subscriber,
 	}
 }
 

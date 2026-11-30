@@ -275,11 +275,6 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("create validator: %w", err)
 	}
 
-	// LISTEN on the direct pool: session-level LISTEN is incompatible
-	// with transaction pooling. Notifications missed while the connection
-	// is down are caught up by the validator's periodic recheck.
-	subscriber := store.NewSubscriber(pubsubPool)
-
 	serverOpts := []elephantine.APIServerOption{
 		elephantine.APIServerCORSHosts(corsHosts...),
 		elephantine.APIServerVersion(version),
@@ -316,6 +311,13 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 		internal.WithStreamKeepalive(streamKeepalive),
 		internal.WithStreamReplayDefault(streamReplayDefault),
 		internal.WithStreamReplayMax(streamReplayMax))
+
+	// LISTEN on the direct pool: session-level LISTEN is incompatible
+	// with transaction pooling. Notifications missed while the connection
+	// is down are caught up by the validator's periodic recheck, and by
+	// the notification streams re-reading their keys on every reconnect.
+	subscriber := store.NewSubscriber(pubsubPool,
+		pg.WithOnReconnect(notificationsService.RereadStreams))
 
 	err = internal.Run(ctx, internal.Parameters{
 		Logger:               logger,
