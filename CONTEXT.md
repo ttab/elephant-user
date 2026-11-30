@@ -2,8 +2,9 @@
 
 The per-user data service of the Elephant platform: settings documents and
 properties per owner, durable inbox messages addressed to users, units and
-orgs, ephemeral system messages, comment threads on repository documents, and
-the revisor schemas those documents are validated against. Document, NewsDoc,
+orgs, ephemeral system messages, comment threads on repository documents,
+the notification feed that tells users what happened to documents they follow,
+and the revisor schemas those documents are validated against. Document, NewsDoc,
 version, ACL, permission, scope, eventlog and the other platform terms are
 defined by
 [elephant-repository's glossary](https://github.com/ttab/elephant-repository/blob/main/CONTEXT.md)
@@ -30,7 +31,8 @@ _Avoid_: User id, current user
 
 **Recipient**:
 The owner an inbox or system message was addressed to. For a system message
-always a subject; for an inbox message any owner.
+always a subject; for an inbox message any owner. On `Ingest`, the one key a
+producer names instead of the document's subscribers.
 _Avoid_: Addressee, destination
 
 **Reader**:
@@ -55,7 +57,7 @@ _Avoid_: Group lookup, directory
 A durable NewsDoc document of type `core/inbox-message` addressed to a
 recipient, kept six months, with one row however many readers it has. Its
 identity per recipient is the document's uuid.
-_Avoid_: Notification, mail, inbox item
+_Avoid_: Notification (that is a feed row), mail, inbox item
 
 **Broadcast**:
 An inbox message addressed to a group recipient. One row; every member reads
@@ -83,7 +85,7 @@ _Avoid_: Deduplication, upsert
 An ephemeral typed key-value message to one subject, two weeks of retention,
 pushed with `PushMessage` and polled with `PollMessages`. Frozen: the
 elephant client BFF and chrome depend on the shapes.
-_Avoid_: Toast (that is what the client does with it), notification
+_Avoid_: Toast (that is what the client does with it), notification (that is a feed row)
 
 ### Settings
 
@@ -131,11 +133,12 @@ anchor without a thread is one not saved yet.
 _Avoid_: Marker, highlight
 
 **Kind**:
-A name in reverse domain notation a thread is created with, such as
-`se.ecms.user.comments.factcheck`, possibly empty: lowercase labels that start
-with a letter, at least three joined by dots. The service checks the shape,
-never the prefix. A label for clients, fixed for the
-thread's life; not a schema usage and not a permission.
+A name in reverse domain notation: lowercase labels that start with a letter,
+at least three joined by dots. A thread is created with one, possibly empty,
+such as `se.ecms.user.comments.factcheck`, fixed for its life; every event on
+the feed has one, saying what happened, such as
+`se.ecms.user.comments.created`. The service checks the shape, never the
+prefix. A label for clients; not a schema usage and not a permission.
 _Avoid_: Type, category
 
 **Mention**:
@@ -162,22 +165,48 @@ the answer for 30 s, and gates every thread on it. Not a scope, and not an
 ACL kept here.
 _Avoid_: Thread ACL, comment scope
 
-### Ids and streams
+### Notification feed
 
-**Commit-ordered id**:
-An id handed out by a `sequence_counter` row inside the writing transaction,
-so that id order equals commit order and a cursor never skips an entry. Both
-the eventlog and the inbox use one; system messages use a per-recipient
-counter; comments have none yet, since nothing tails them.
-_Avoid_: Serial, sequence (the Postgres object, which is what this replaces)
+How the feed is written and read is in
+[`docs/architecture.md`](docs/architecture.md#the-notification-feed); why it
+is a keyed log is
+[ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md).
 
-**Cursor**:
-A reader's position in a log, valid because the ids it moves over are
-commit-ordered. On the polls the client carries it as `after_id`, one for
-everything the caller can read; on the notification stream the service holds
-it per subject and key, moves it forward only, and the client never sees it.
-_Avoid_: Offset, bookmark. "Position" is fine for a stream's in-memory copy
-of its cursor, which is what the code calls it.
+**Feed**:
+The log of notifications, one per event and key, that users list and stream.
+_Avoid_: Activity log, timeline, eventlog (that is the settings change stream)
+
+**Key**:
+The uri a notification is written under and read by: a user in any of a
+subject's three forms, a unit or an org. A reader's keys are its owners, the
+claims of its token, so a unit or org key is one every member brings.
+_Avoid_: Channel, topic, routing key
+
+**Notification**:
+One row of the feed: an event under one key, with that key's own
+commit-ordered id. It names the event's kind, document, refs and actor and
+carries no body. "Row" or "feed row" is fine where the table is meant.
+_Avoid_: Alert, toast (that is what the client does with it), message
+
+**Event**:
+Narrower than the platform's: something a producer reports about one
+document, identified by its `event_uuid` and written as one notification per
+key it addresses. Not an entry of the repository's or this service's
+eventlog.
+_Avoid_: Notification (that is one key's row of it), change
+
+**Producer**:
+What writes events to the feed: a client holding `user_notify` through
+`Ingest`, or this service's own comment writes. A producer reports what
+happened to a document and never decides who hears of it, unless it names a
+recipient.
+_Avoid_: Publisher, sender, source
+
+**Subscription**:
+A user's interest in one document, with an expiry or none: while it lives,
+the document's events become notifications under that user's key. Only users
+subscribe; claims need none.
+_Avoid_: Follow, watch, interest
 
 **Replay window**:
 How far back a notification stream sends rows after its cursors when it
@@ -190,9 +219,28 @@ that the ingress does not close it as idle; it carries the server's time and
 no data.
 _Avoid_: Heartbeat, ping
 
+### Ids and streams
+
+**Commit-ordered id**:
+An id handed out by a `sequence_counter` row inside the writing transaction,
+so that id order equals commit order and a cursor never skips an entry. Both
+the eventlog and the inbox use one; system messages use a per-recipient
+counter and the feed a per-key one; comments have none, since nothing tails
+them: a reader follows comment writes through the feed.
+_Avoid_: Serial, sequence (the Postgres object, which is what this replaces)
+
+**Cursor**:
+A reader's position in a log, valid because the ids it moves over are
+commit-ordered. On the polls the client carries it as `after_id`, one for
+everything the caller can read; on the notification stream the service holds
+it per subject and key, moves it forward only, and the client never sees it.
+_Avoid_: Offset, bookmark. "Position" is fine for a stream's in-memory copy
+of its cursor, which is what the code calls it.
+
 **Wakeup**:
-What a NOTIFY is: a signal that a waiting poll should re-read, never the data
-itself. Delivery is best effort and every poller re-reads.
+What a NOTIFY is: a signal that a waiting poll should re-read, or that a
+stream should read the one row it names, never the data itself. Delivery is
+best effort; every poller re-reads and a stream that missed one replays.
 _Avoid_: Event delivery, push
 
 ### Schemas
@@ -206,4 +254,4 @@ _Avoid_: Schema set, schema version (that is one schema's version)
 **Usage**:
 Which kind of document a schema validates: `SETTINGS`, `MESSAGES` or
 `COMMENTS`. A schema validates only its own usage.
-_Avoid_: Kind (that is a thread's label), category
+_Avoid_: Kind (that is a thread's or an event's label), category

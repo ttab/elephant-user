@@ -12,10 +12,11 @@ document in elephant-repository). Everything lives in Postgres and is served
 over Twirp and Connect as four services: `Settings`, `Messages`, `Comments` and
 `Configuration`. A fifth, `NotificationsService`, is Connect only: users
 subscribe to documents (`Subscribe`, `Unsubscribe`, `ListSubscriptions`),
-producers record events with `Ingest` under the `user_notify` scope, comment
-writes record their own for the document's subscribers and mentioned users, and a
-user lists the rows under its sub, org and units with `ListNotifications` and
-receives them as they are written on one long-lived `Stream`.
+producers record events with `Ingest`, which only the `user_notify` scope may
+call, comment writes record their own for the document's subscribers and
+mentioned users, and a user lists the rows under its sub, org and units with
+`ListNotifications` and receives them as they are written on one long-lived
+`Stream`. Every other RPC needs the `user` scope.
 
 Two things make it more than a CRUD service. Settings documents can be owned by
 an organisation or a unit as well as a user, so a filter set can be shared
@@ -37,11 +38,11 @@ and run it, and what every configuration flag does. The design lives in
 
 | Document | What it settles |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | How the service is built: the process model, the write and long-poll paths, id assignment, schemas and config generations, the RPC surface and scopes. Start here to understand the system. |
+| [`docs/architecture.md`](docs/architecture.md) | How the service is built: the process model, the write, long-poll and stream paths, id assignment, the notification feed, schemas and config generations, the RPC surface and scopes. Start here to understand the system. |
 | [`docs/ops.md`](docs/ops.md) | The operator's-eye view: dependencies, deployment shape, data flows, the bootstrap order, migrations, and the failure modes with the signal that shows each one. |
 | [`docs/observability.md`](docs/observability.md) | Every metric the service exports and what a change in it means. |
-| [`CONTEXT.md`](CONTEXT.md) | What the words mean: owner, recipient, reader, broadcast, read state, thread, document permission, and where a term narrows the platform's. |
-| [`docs/adr/`](docs/adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did, and what must not be reintroduced: the shared-row inbox (0001), comment access following the repository document ([0002](docs/adr/0002-comment-access-follows-the-repository-document.md)). |
+| [`CONTEXT.md`](CONTEXT.md) | What the words mean: owner, recipient, reader, broadcast, read state, thread, document permission, key, subscription, cursor, and where a term narrows the platform's. |
+| [`docs/adr/`](docs/adr/0001-inbox-shared-row-with-per-reader-state.md) | Why decisions went the way they did: inbox (0001), comment access ([0002](docs/adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](docs/adr/0003-notification-feed-is-a-keyed-log.md)). |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed for a consumer, with the deploy procedure where one is needed. |
 
 The documents link to each other by heading, and a renamed heading otherwise
@@ -171,8 +172,11 @@ the second column.
 | Flag | Env | Default | What it does |
 |---|---|---|---|
 | `--db` | `CONN_STRING` | local dev database | Direct Postgres connection. Used for LISTEN/NOTIFY and, without a bouncer, all queries. Must not point at PgBouncer in transaction-pooling mode: LISTEN is a session-level command and silently never fires through it. |
-| `--db-bouncer` | `BOUNCER_CONN_STRING` | | PgBouncer connection string. When set and different from `--db`, all queries go through it and only the LISTEN connection stays direct. An empty value, or one equal to `--db`, is ignored; the `created connection pools` startup log line says `bouncer=true` when the split is active. |
+| `--db-bouncer` | `BOUNCER_CONN_STRING` | | PgBouncer connection string. When set and different from `--db`, all queries go through it and only the LISTEN connection stays direct; an empty value, or one equal to `--db`, is ignored (see below). |
 | `--db-max-conns` | `DB_MAX_CONNS` | `16` | Size of the query pool; see the sizing note below. `0` or less leaves it to pgx (`max(4, NumCPU)` of the node). With a bouncer configured this sizes the bouncer pool and the direct pool is fixed at 2 (the LISTEN session plus one spare). |
+
+The `created connection pools` startup log line says `bouncer=true` when the
+bouncer split is active.
 
 The pool is sized explicitly because pgx's default is `max(4, NumCPU)` read
 from the node's cpuset, which changes on reschedule. Every RPC runs one to
@@ -202,10 +206,13 @@ Provided by elephantine's `AuthenticationCLIFlags`.
 
 | Flag | Env | Default | What it does |
 |---|---|---|---|
-| `--subscription-ttl` | `SUBSCRIPTION_TTL` | `24h` | How long a notification subscription lives when the subscriber gives no TTL, until time or permanent flag of its own. Subscribing again refreshes it. |
+| `--subscription-ttl` | `SUBSCRIPTION_TTL` | `24h` | How long a notification subscription lives when its item gives no TTL, until time or permanent flag. Subscribing again refreshes it. |
 | `--stream-keepalive` | `STREAM_KEEPALIVE` | `20s` | How long a notification stream stays quiet before the server sends a keepalive. Keep it under the ingress idle timeout, 60 s on the ALB. |
 | `--stream-replay-default` | `STREAM_REPLAY_DEFAULT` | `24h` | The replay window of a `Stream` request whose `replay_window_seconds` is 0. |
 | `--stream-replay-max` | `STREAM_REPLAY_MAX` | `168h` (7 days) | The longest replay window a `Stream` request may ask for; a longer one gets this. |
+
+Each of these durations, and `--notification-retention` below, must be
+positive; startup fails otherwise.
 
 ### Background work
 
@@ -226,7 +233,10 @@ the `/twirp/` mount, waits for the next major release and for
 `NotificationsService.Stream`, which is served; the `Messages` RPC shapes stay
 frozen until the clients have moved to it.
 
-**Comment notifications.** Comment writes notify nobody: comments have no
-commit-ordered id and no change log, and no comment events reach the
-notification feed yet, so a client re-lists the threads to see changes.
-Mentions are stored but not delivered to the mentioned subject.
+**More of the feed.** Comment writes reach the document's subscribers and
+the users they mention, but not a thread's other participants. A subscription
+covers a whole document; there is no narrower one. Settings, inbox and system
+messages write no feed rows yet, so unit and org keys only get rows from an
+`Ingest` that names them. Feed rows have no read state. Each is a later
+change; [ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says
+what the feed's shape keeps open for them.

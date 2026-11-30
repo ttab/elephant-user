@@ -1,6 +1,9 @@
 # Comment access follows the repository document
 
-Decided 2026-11-03.
+Decided 2026-11-03. The cursor-less `WaitForComments` poll and the
+`comment_update` notification described below were removed in v1.11.0:
+comment writes now produce notification feed rows, see
+[ADR-0003](0003-notification-feed-is-a-keyed-log.md). The access model stands.
 
 A comment thread is on one repository document, and whoever may read that
 document may read its threads, and whoever may write it may comment, edit

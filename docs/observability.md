@@ -222,3 +222,8 @@ on the timeout rather than on a notification, so a LISTEN connection that is
 alive but not delivering shows only as `rpc_duration_seconds` for the poll
 methods flattening against their timeouts. There is no eventlog lag or size
 gauge. The log-derived validator reload counts are the only reload signal.
+
+For the notification feed there is no gauge of rows or subscriptions held, no
+measure of how far a subject's cursor trails its key, and no count of
+`Ingest` calls that found no subscriber and wrote nothing: such a call
+succeeds and counts nowhere but `rpc_protocol_responses_total`.
