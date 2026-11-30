@@ -563,8 +563,9 @@ are lost. The subscriber calls `RereadStreams` on every reconnect
 in-process through the `Notifications` fan-out; every open stream on the
 replica takes it as a flag, the way it flags a dropped wakeup, and re-reads
 all of its keys. The hook runs once the new LISTENs are in place, so a row
-committed while the streams re-read is queued on the connection and announced
-right after; nothing falls between the re-read and the subscription.
+committed while the streams re-read their keys is queued on the connection
+and announced as soon as the hook returns; nothing falls between the re-read
+and the subscription.
 
 **Keepalive.** A timer started after the replay and restarted on every send
 sends a `Keepalive` with the server time, RFC3339 with fractional seconds,

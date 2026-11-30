@@ -747,11 +747,15 @@ unauthenticated and internal only.
 - **Another tab does not see a read-state change until it re-lists.**
   `inbox_state_update` is emitted but nothing delivers it to clients; the
   notification stream carries feed rows only.
-- **A notification missed live waits for the next one.** A row whose wakeup
-  never reached a stream, written in the moment before a new stream's
-  listener registers or between a LISTEN reconnect's re-read and the new
-  LISTEN, is pushed with the next wakeup on its key or by the next stream's
-  replay, not on its own.
+- **A row written as a stream starts can wait for the next one.** The
+  stream's fan-out listener registers on its own goroutine while the replay
+  reads the cursors. A row committed after the replay has read its key but
+  before the listener is in place, a window of microseconds, gets no wakeup
+  on that stream. It is not lost: the next wakeup on the key reads forward
+  and sends it, and a reconnect replays it. Closing the window needs a
+  synchronous registration call on elephantine's fan-out, whose `Listen`
+  registers and then blocks, so that the stream can register before the
+  replay. Not done yet.
 - **Thread participants get nothing.** A comment write reaches the
   document's subscribers and the users it newly mentions; a thread's creator
   and earlier authors get a row only if they are subscribed to the document.
