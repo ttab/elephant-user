@@ -46,6 +46,9 @@ type NotificationsStore interface {
 	Unsubscribe(
 		ctx context.Context, subject string, documentUUIDs []uuid.UUID,
 	) error
+	UnsubscribeKeys(
+		ctx context.Context, subject string, keys []SubscriptionKey,
+	) error
 	ListSubscriptions(
 		ctx context.Context, subject string,
 	) ([]Subscription, error)
@@ -154,19 +157,72 @@ func (s *NotificationsService) requireWriteOnAll(
 // maxTTLSeconds is the largest ttl_seconds that fits in a time.Duration.
 const maxTTLSeconds = math.MaxInt64 / int64(time.Second)
 
+// subscriptionKeyFromRPC parses the four dimensions that identify a
+// subscription, as a subscribe item or an unsubscribe selector gives them.
+// An empty kind prefix and ref uuid are the broad values; a ref uuid
+// together with doc only is refused, as such a subscription would match
+// nothing. Argument names are indexed, items.N.<field>.
+func subscriptionKeyFromRPC(
+	i int, documentUUID string, kindPrefix string,
+	refUUID string, docOnly bool,
+) (SubscriptionKey, error) {
+	argument := func(field string) string {
+		return fmt.Sprintf("items.%d.%s", i, field)
+	}
+
+	document, err := parseUUID(argument("document_uuid"), documentUUID)
+	if err != nil {
+		return SubscriptionKey{}, err
+	}
+
+	key := SubscriptionKey{
+		DocumentUUID: document,
+		KindPrefix:   kindPrefix,
+		DocOnly:      docOnly,
+	}
+
+	if kindPrefix != "" {
+		err := checkReverseDomainNotation(kindPrefix, kindPrefixMinLabels)
+		if err != nil {
+			return key, rpc.InvalidArgument(argument("kind_prefix"), err.Error())
+		}
+	}
+
+	if refUUID != "" {
+		key.RefUUID, err = parseUUID(argument("ref_uuid"), refUUID)
+		if err != nil {
+			return key, err
+		}
+	}
+
+	if key.RefUUID != uuid.Nil && docOnly {
+		return key, rpc.InvalidArgument(argument("doc_only"),
+			"cannot be combined with a ref_uuid, the subscription would "+
+				"match nothing; subscribe to the document and the ref "+
+				"as two items")
+	}
+
+	return key, nil
+}
+
 // subscriptionItemFromRPC parses an item and translates its lifetime: a
 // positive ttl_seconds, an until in the future, permanent, or none for the
 // store's default. Argument names are indexed, items.N.<field>.
 func subscriptionItemFromRPC(
 	i int, item *userv1.SubscriptionItem, now time.Time,
 ) (SubscriptionItem, error) {
-	documentUUID, err := parseUUID(
-		fmt.Sprintf("items.%d.document_uuid", i), item.GetDocumentUuid())
+	key, err := subscriptionKeyFromRPC(i, item.GetDocumentUuid(),
+		item.GetKindPrefix(), item.GetRefUuid(), item.GetDocOnly())
 	if err != nil {
 		return SubscriptionItem{}, err
 	}
 
-	res := SubscriptionItem{DocumentUUID: documentUUID}
+	res := SubscriptionItem{
+		DocumentUUID: key.DocumentUUID,
+		KindPrefix:   key.KindPrefix,
+		RefUUID:      key.RefUUID,
+		DocOnly:      key.DocOnly,
+	}
 
 	switch lifetime := item.GetLifetime().(type) {
 	case nil:
@@ -222,10 +278,19 @@ func subscriptionsToRPC(subs []Subscription) []*userv1.Subscription {
 			expires = formatNotificationTime(*sub.Expires)
 		}
 
+		var refUUID string
+
+		if sub.RefUUID != uuid.Nil {
+			refUUID = sub.RefUUID.String()
+		}
+
 		res[i] = &userv1.Subscription{
 			User:         sub.Subject,
 			DocumentUuid: sub.DocumentUUID.String(),
 			Expires:      expires,
+			KindPrefix:   sub.KindPrefix,
+			RefUuid:      refUUID,
+			DocOnly:      sub.DocOnly,
 		}
 	}
 
@@ -303,11 +368,14 @@ func (s *NotificationsService) Unsubscribe(
 		return nil, err
 	}
 
-	if len(req.Msg.DocumentUuids) == 0 {
-		return nil, rpc.RequiredArgument("document_uuids")
+	if len(req.Msg.DocumentUuids) == 0 && len(req.Msg.Items) == 0 {
+		// RequiredArgument's shape with a message that names the
+		// alternative.
+		return nil, rpc.InvalidArgument("document_uuids",
+			"is required unless items is given")
 	}
 
-	documents := make([]uuid.UUID, 0, len(req.Msg.DocumentUuids))
+	broad := make([]uuid.UUID, 0, len(req.Msg.DocumentUuids))
 
 	for i, raw := range req.Msg.DocumentUuids {
 		id, err := parseUUID(fmt.Sprintf("document_uuids.%d", i), raw)
@@ -315,8 +383,25 @@ func (s *NotificationsService) Unsubscribe(
 			return nil, err
 		}
 
-		if !slices.Contains(documents, id) {
-			documents = append(documents, id)
+		if !slices.Contains(broad, id) {
+			broad = append(broad, id)
+		}
+	}
+
+	keys := make([]SubscriptionKey, len(req.Msg.Items))
+	documents := slices.Clone(broad)
+
+	for i, item := range req.Msg.Items {
+		key, err := subscriptionKeyFromRPC(i, item.GetDocumentUuid(),
+			item.GetKindPrefix(), item.GetRefUuid(), item.GetDocOnly())
+		if err != nil {
+			return nil, err
+		}
+
+		keys[i] = key
+
+		if !slices.Contains(documents, key.DocumentUUID) {
+			documents = append(documents, key.DocumentUUID)
 		}
 	}
 
@@ -327,9 +412,18 @@ func (s *NotificationsService) Unsubscribe(
 		}
 	}
 
-	err = s.store.Unsubscribe(ctx, subject, documents)
-	if err != nil {
-		return nil, rpc.Internalf("unsubscribe: %w", err)
+	if len(broad) > 0 {
+		err = s.store.Unsubscribe(ctx, subject, broad)
+		if err != nil {
+			return nil, rpc.Internalf("unsubscribe: %w", err)
+		}
+	}
+
+	if len(keys) > 0 {
+		err = s.store.UnsubscribeKeys(ctx, subject, keys)
+		if err != nil {
+			return nil, rpc.Internalf("unsubscribe: %w", err)
+		}
 	}
 
 	return connect.NewResponse(&userv1.UnsubscribeResponse{}), nil

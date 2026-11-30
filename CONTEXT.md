@@ -210,6 +210,26 @@ referenced uuid or events without refs, and a user may hold several. Only
 users subscribe; claims need none.
 _Avoid_: Follow, watch, interest
 
+**Kind prefix**:
+What narrows a subscription to some kinds: a kind, or the leading labels of
+one, matched on whole labels, so `se.tt.wires` covers `se.tt.wires.updated`
+and not `se.tt.wiresx.updated`. Empty covers every kind.
+_Avoid_: Topic, filter
+
+**Ref**:
+Something inside the event's document that the event is about, such as a
+thread, a comment or a mention, named by a uuid. A ref names a thing inside
+the document the event is about, and any ref makes the event not
+document-level; context that is not a target goes in meta. A subscription
+narrowed to a ref uuid matches the events carrying it.
+_Avoid_: Link (that is a NewsDoc link), attachment
+
+**Document-only**:
+A subscription that matches only events about the document itself, the ones
+without refs, so that it hears of the document and not of every thread on
+it. It cannot also name a ref.
+_Avoid_: Document-level subscription (every subscription is to a document)
+
 **Replay window**:
 How far back a notification stream sends rows after its cursors when it
 opens, asked for in the request and capped by the service.

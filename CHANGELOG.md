@@ -59,8 +59,15 @@ Changes:
   a given uuid, or to events without refs, and one user may hold several
   narrowed subscriptions to a document next to a broad one; an event goes
   to each matching subscriber once. Subscribing again never shortens a
-  subscription or makes a permanent one expire. The match rule is under
-  [The notification feed](docs/architecture.md#the-notification-feed).
+  subscription or makes a permanent one expire. On the wire,
+  `SubscriptionItem` takes `kind_prefix` (reverse domain notation, at least
+  two labels), `ref_uuid` and `doc_only`, a ref together with doc only being
+  refused, and `Subscription` echoes them; `Unsubscribe` with
+  `document_uuids` removes only the broad subscription on each document,
+  and its new `items` remove subscriptions exactly by all four dimensions.
+  The match rule is under
+  [The notification feed](docs/architecture.md#the-notification-feed), the
+  error codes under [RPC APIs](docs/architecture.md#rpc-apis).
 - A `mention` ref carries the mentioned user's uri in the new `Reference.uri`
   field and, in `uuid`, the uuidv5 of that uri in the URL namespace, which a
   client can derive from any uri it knows. `Ingest` refuses a ref with a `uri`

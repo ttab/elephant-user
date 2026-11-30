@@ -8,6 +8,17 @@
       {
         "documentUuid": "a5000000-0000-4000-8000-000000000002",
         "user": "core://user/tester"
+      },
+      {
+        "documentUuid": "a5000000-0000-4000-8000-000000000002",
+        "kindPrefix": "se.ecms.user.comments",
+        "refUuid": "b5000000-0000-4000-8000-000000000001",
+        "user": "core://user/tester"
+      },
+      {
+        "docOnly": true,
+        "documentUuid": "a5000000-0000-4000-8000-000000000003",
+        "user": "core://user/tester"
       }
     ]
   },

@@ -360,9 +360,11 @@ ref, whose `uuid` is a user uri, is skipped). The key columns are never
 NULL: a NULL cannot sit in a primary key, and an exact-tuple lookup would
 silently miss the row. Subscribing again to an existing tuple refreshes it
 with "permanent wins, else the later expiry", so a re-subscribe never
-shortens or ends a subscription; that is an unsubscribe. `Unsubscribe` by
-document removes the broad tuple only; `UnsubscribeKeys` removes exact
-tuples. Subscriptions only
+shortens or ends a subscription; that is an unsubscribe. `Unsubscribe` with
+`document_uuids` removes the broad tuple on each document only, so a client
+that unsubscribes when it closes a document leaves its narrower ones in
+place; its `items` name tuples exactly and remove those (`UnsubscribeKeys`).
+Subscriptions only
 enter the resolution of document events: a row for a recipient or a mention
 lands under that key whatever its subscriptions, and claims need no
 subscription, since the reader already brings them. Only users subscribe;
@@ -812,9 +814,9 @@ The `NotificationsService` RPCs and what they need beyond the scope:
 
 | RPC | Needs | Answers |
 |---|---|---|
-| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored |
-| `Unsubscribe` | for another user, write on every document in the request | nothing |
-| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions |
+| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored, with `kind_prefix`, `ref_uuid` and `doc_only` |
+| `Unsubscribe` | for another user, write on every document named by `document_uuids` or `items` | nothing |
+| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions, ordered by document, kind prefix, ref and doc only |
 | `ListNotifications` | nothing | rows under the caller's sub, org and units, newest first |
 | `Stream` | nothing | a stream: rows after the caller's cursors, then live rows and keepalives |
 | `Ingest` | nothing | nothing, so a producer never learns who was subscribed |
@@ -829,7 +831,16 @@ refusal fails the whole call with `permission_denied` before anything is
 written; an unknown document is `not_found`. A subscription item's lifetime is
 a positive `ttl_seconds`, an `until` in the future, `permanent`, or none for
 `SUBSCRIPTION_TTL`; `expires` is RFC3339 with fractional seconds, empty for a
-permanent subscription. `ListNotifications` takes `limit` 0 as 50 and caps it
+permanent subscription. An item narrows with `kind_prefix` (reverse domain
+notation, at least two labels, checked by `checkReverseDomainNotation`),
+`ref_uuid` and `doc_only`, matched as in
+[The notification feed](#the-notification-feed); a nil ref uuid is answered
+as an empty `ref_uuid`. A `ref_uuid` together with `doc_only` would match
+nothing and is refused: the document itself and one thread are two items.
+`Unsubscribe` takes `document_uuids`, which removes each document's broad
+subscription, and `items`, `SubscriptionSelector`s validated like subscribe
+items, which remove exactly the tuples they name; at least one of the two,
+and with both the union is removed. `ListNotifications` takes `limit` 0 as 50 and caps it
 at 200, and pages on `created` alone: the next page is the rows created
 strictly before the last row's `created`, so a page that ends inside a group
 of rows sharing one timestamp, one event under several of the caller's keys,
@@ -840,8 +851,12 @@ empty `actor` is the caller. A repeated `event_uuid` writes nothing new under a
 key that already has it.
 
 - `invalid_argument`: a missing or malformed uuid (`items.N.document_uuid`,
-  `document_uuids.N`, `document_uuid`, `event_uuid`, `refs.N.uuid`); an empty
-  `items` or `document_uuids`; a `user` that is not a `core://user/`,
+  `items.N.ref_uuid`, `document_uuids.N`, `document_uuid`, `event_uuid`,
+  `refs.N.uuid`); an empty `items` on `Subscribe`; neither `document_uuids`
+  nor `items` on `Unsubscribe` (named `document_uuids`); a `kind_prefix` that
+  is not reverse domain notation with at least two labels
+  (`items.N.kind_prefix`); a `ref_uuid` together with `doc_only`
+  (`items.N.doc_only`); a `user` that is not a `core://user/`,
   `core://application/` or `keycloak://user/` uri with an id; a
   `ttl_seconds` that is not positive; an `until` that is malformed or not in
   the future; a negative `limit`; a malformed `before`; a missing `kind`, or one

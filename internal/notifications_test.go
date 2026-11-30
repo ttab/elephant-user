@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -776,7 +777,12 @@ func TestNotificationsBodies(t *testing.T) {
 		notificationsPath+"Subscribe",
 		`{"items":[{"document_uuid":"a5000000-0000-4000-8000-000000000001",`+
 			`"ttl_seconds":"3600"},{"document_uuid":`+
-			`"a5000000-0000-4000-8000-000000000002","permanent":true}]}`,
+			`"a5000000-0000-4000-8000-000000000002","permanent":true},`+
+			`{"document_uuid":"a5000000-0000-4000-8000-000000000002",`+
+			`"kind_prefix":"se.ecms.user.comments",`+
+			`"ref_uuid":"b5000000-0000-4000-8000-000000000001"},`+
+			`{"document_uuid":"a5000000-0000-4000-8000-000000000003",`+
+			`"doc_only":true}]}`,
 		nil), "subscriptions", "expires")
 
 	test.AgainstGolden(t, regenerate, subscribe,
@@ -812,4 +818,313 @@ func TestNotificationsBodies(t *testing.T) {
 
 	test.AgainstGolden(t, regenerate, refused,
 		filepath.Join(dataDir, "ingest-permission-denied-connect.json"))
+}
+
+// subscriptionTuples describes subscriptions as
+// "document|kind prefix|ref uuid|doc only", in the order given.
+func subscriptionTuples(subs []*userv1.Subscription) []string {
+	out := make([]string, len(subs))
+	for i, s := range subs {
+		out[i] = fmt.Sprintf("%s|%s|%s|%t",
+			s.DocumentUuid, s.KindPrefix, s.RefUuid, s.DocOnly)
+	}
+
+	return out
+}
+
+// TestNotificationsNarrowSubscriptions checks the narrowing dimensions of a
+// subscription through the RPCs: subscribing with a kind prefix, a ref and
+// doc only, listing them back in order, removing them exactly, the refused
+// combinations, and which ingested events reach which of them.
+func TestNotificationsNarrowSubscriptions(t *testing.T) {
+	regenerate := os.Getenv("REGENERATE") == "true"
+	testData := filepath.Join("..", "testdata")
+
+	eu := startElephantUser(t)
+	ctx := t.Context()
+	client := eu.Notifications
+
+	const (
+		alice = "core://user/alice"
+		bob   = "core://user/bob"
+
+		docA = "a8000000-0000-4000-8000-000000000001"
+		docB = "a8000000-0000-4000-8000-000000000002"
+
+		refThread = "b8000000-0000-4000-8000-000000000001"
+		refOther  = "b8000000-0000-4000-8000-000000000002"
+
+		prefix = "se.tt.wires"
+	)
+
+	aliceCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("alice", "user", "")))
+	bobCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("bob", "user", "")))
+	producerCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("producer", "user_notify", "")))
+
+	listOwn := func(c context.Context) []*userv1.Subscription {
+		t.Helper()
+
+		res, err := client.ListSubscriptions(c,
+			connect.NewRequest(&userv1.ListSubscriptionsRequest{}))
+		test.Mustf(t, err, "list own subscriptions")
+
+		return res.Msg.Subscriptions
+	}
+
+	t.Run("subscribe with each dimension", func(t *testing.T) {
+		res, err := client.Subscribe(aliceCtx, connect.NewRequest(&userv1.SubscribeRequest{
+			Items: []*userv1.SubscriptionItem{
+				{DocumentUuid: docB, DocOnly: true},
+				{DocumentUuid: docA, RefUuid: refThread},
+				{DocumentUuid: docA, KindPrefix: prefix},
+				{DocumentUuid: docA},
+				{DocumentUuid: docA, DocOnly: true},
+				{DocumentUuid: docA, KindPrefix: prefix, RefUuid: refThread},
+			},
+		}))
+		test.Mustf(t, err, "subscribe with each dimension")
+
+		want := []string{
+			docA + "|||false",
+			docA + "|||true",
+			docA + "||" + refThread + "|false",
+			docA + "|" + prefix + "||false",
+			docA + "|" + prefix + "|" + refThread + "|false",
+			docB + "|||true",
+		}
+
+		expectStrings(t, want, subscriptionTuples(res.Msg.Subscriptions),
+			"the stored subscriptions in key order")
+
+		listed := listOwn(aliceCtx)
+
+		expectStrings(t, want, subscriptionTuples(listed),
+			"the listed subscriptions in key order")
+
+		test.MessageAgainstGolden(t, regenerate,
+			&userv1.ListSubscriptionsResponse{Subscriptions: listed},
+			filepath.Join(testData, "list_subscriptions_2.json"),
+			test.IgnoreTimestamps{Fields: []string{"expires"}})
+	})
+
+	t.Run("refused items", func(t *testing.T) {
+		refused := func(argument string, item *userv1.SubscriptionItem) {
+			t.Helper()
+
+			_, err := client.Subscribe(aliceCtx, connect.NewRequest(&userv1.SubscribeRequest{
+				Items: []*userv1.SubscriptionItem{{DocumentUuid: docB}, item},
+			}))
+			expectInvalidArgument(t, err, argument)
+		}
+
+		refused("items.1.kind_prefix",
+			&userv1.SubscriptionItem{DocumentUuid: docA, KindPrefix: "wires"})
+		refused("items.1.kind_prefix",
+			&userv1.SubscriptionItem{DocumentUuid: docA, KindPrefix: "se.tt."})
+		refused("items.1.kind_prefix",
+			&userv1.SubscriptionItem{DocumentUuid: docA, KindPrefix: "Se.TT"})
+		refused("items.1.ref_uuid",
+			&userv1.SubscriptionItem{DocumentUuid: docA, RefUuid: "nope"})
+		refused("items.1.doc_only", &userv1.SubscriptionItem{
+			DocumentUuid: docA, RefUuid: refThread, DocOnly: true,
+		})
+
+		test.Equalf(t, 6, len(listOwn(aliceCtx)),
+			"nothing of the refused requests was written")
+	})
+
+	t.Run("unsubscribe", func(t *testing.T) {
+		_, err := client.Unsubscribe(aliceCtx,
+			connect.NewRequest(&userv1.UnsubscribeRequest{}))
+		expectInvalidArgument(t, err, "document_uuids")
+
+		refused := func(argument string, item *userv1.SubscriptionSelector) {
+			t.Helper()
+
+			_, err := client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+				Items: []*userv1.SubscriptionSelector{{DocumentUuid: docB}, item},
+			}))
+			expectInvalidArgument(t, err, argument)
+		}
+
+		refused("items.1.document_uuid", &userv1.SubscriptionSelector{})
+		refused("items.1.kind_prefix",
+			&userv1.SubscriptionSelector{DocumentUuid: docA, KindPrefix: "x"})
+		refused("items.1.ref_uuid",
+			&userv1.SubscriptionSelector{DocumentUuid: docA, RefUuid: "nope"})
+		refused("items.1.doc_only", &userv1.SubscriptionSelector{
+			DocumentUuid: docA, RefUuid: refThread, DocOnly: true,
+		})
+
+		test.Equalf(t, 6, len(listOwn(aliceCtx)),
+			"nothing was removed by the refused requests")
+
+		// The broad unsubscribe leaves the narrower ones on docA.
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			DocumentUuids: []string{docA},
+		}))
+		test.Mustf(t, err, "unsubscribe from docA broadly")
+
+		expectStrings(t, []string{
+			docA + "|||true",
+			docA + "||" + refThread + "|false",
+			docA + "|" + prefix + "||false",
+			docA + "|" + prefix + "|" + refThread + "|false",
+			docB + "|||true",
+		}, subscriptionTuples(listOwn(aliceCtx)),
+			"only the broad subscription is gone")
+
+		// Exact removal through items, together with a broad one that
+		// does not exist and a selector that matches nothing.
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			DocumentUuids: []string{docB},
+			Items: []*userv1.SubscriptionSelector{
+				{DocumentUuid: docA, KindPrefix: prefix, RefUuid: refThread},
+				{DocumentUuid: docA, DocOnly: true},
+				{DocumentUuid: docA, RefUuid: refOther},
+			},
+		}))
+		test.Mustf(t, err, "unsubscribe exactly")
+
+		expectStrings(t, []string{
+			docA + "||" + refThread + "|false",
+			docA + "|" + prefix + "||false",
+			docB + "|||true",
+		}, subscriptionTuples(listOwn(aliceCtx)),
+			"the named subscriptions are gone")
+
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			Items: []*userv1.SubscriptionSelector{
+				{DocumentUuid: docA, RefUuid: refThread},
+				{DocumentUuid: docA, KindPrefix: prefix},
+				{DocumentUuid: docB, DocOnly: true},
+			},
+		}))
+		test.Mustf(t, err, "unsubscribe the rest exactly")
+
+		test.Equalf(t, 0, len(listOwn(aliceCtx)), "no subscriptions left")
+	})
+
+	t.Run("unsubscribe another user", func(t *testing.T) {
+		const docRefused = "a8000000-0000-4000-8000-000000000003"
+
+		_, err := client.Subscribe(aliceCtx, connect.NewRequest(&userv1.SubscribeRequest{
+			User: bob,
+			Items: []*userv1.SubscriptionItem{
+				{DocumentUuid: docA, RefUuid: refThread},
+			},
+		}))
+		test.Mustf(t, err, "subscribe bob to a thread where alice may write")
+
+		eu.Repository.Grant(docRefused, alice, "r")
+
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			User: bob,
+			Items: []*userv1.SubscriptionSelector{
+				{DocumentUuid: docA, RefUuid: refThread},
+				{DocumentUuid: docRefused},
+			},
+		}))
+		test.IsRPCError(t, err, connect.CodePermissionDenied)
+
+		expectStrings(t, []string{docA + "||" + refThread + "|false"},
+			subscriptionTuples(listOwn(bobCtx)),
+			"one refused document removes nothing")
+
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			User: bob,
+			Items: []*userv1.SubscriptionSelector{
+				{DocumentUuid: docA, RefUuid: refThread},
+			},
+		}))
+		test.Mustf(t, err, "unsubscribe bob where alice may write")
+
+		test.Equalf(t, 0, len(listOwn(bobCtx)), "bob is unsubscribed")
+	})
+
+	t.Run("ingest matching", func(t *testing.T) {
+		const docC = "a8000000-0000-4000-8000-000000000004"
+
+		subscribers := map[string]*userv1.SubscriptionItem{
+			"prefix":  {DocumentUuid: docC, KindPrefix: prefix},
+			"ref":     {DocumentUuid: docC, RefUuid: refThread},
+			"doconly": {DocumentUuid: docC, DocOnly: true},
+			"broad":   {DocumentUuid: docC},
+		}
+
+		feeds := make(map[string]*feedWatcher, len(subscribers))
+
+		for name, item := range subscribers {
+			w := newFeedWatcher(ctx, t, eu, name)
+
+			_, err := client.Subscribe(w.ctx, connect.NewRequest(&userv1.SubscribeRequest{
+				Items: []*userv1.SubscriptionItem{item},
+			}))
+			test.Mustf(t, err, "subscribe %s", name)
+
+			feeds[name] = w
+		}
+
+		var n int
+
+		ingest := func(kind string, refs ...string) {
+			t.Helper()
+
+			n++
+
+			req := &userv1.IngestRequest{
+				DocumentUuid: docC,
+				DocumentType: "tt/wire",
+				Kind:         kind,
+				EventUuid:    fmt.Sprintf("e8000000-0000-4000-8000-%012d", n),
+			}
+
+			for _, ref := range refs {
+				req.Refs = append(req.Refs, &userv1.Reference{
+					Rel:  "thread",
+					Uuid: ref,
+				})
+			}
+
+			_, err := client.Ingest(producerCtx, connect.NewRequest(req))
+			test.Mustf(t, err, "ingest %s", kind)
+		}
+
+		reached := func(msg string, names ...string) {
+			t.Helper()
+
+			for name, w := range feeds {
+				if slices.Contains(names, name) {
+					w.expectOne(t, msg+": "+name)
+				} else {
+					w.expectNone(t, msg+": "+name)
+				}
+			}
+		}
+
+		ingest("se.tt.wires.updated")
+		reached("a document-level event of the prefix",
+			"prefix", "doconly", "broad")
+
+		ingest("se.tt.jobs.finished")
+		reached("a document-level event of another kind",
+			"doconly", "broad")
+
+		ingest("se.tt.wiresx.updated")
+		reached("a kind that shares the prefix only as a string",
+			"doconly", "broad")
+
+		ingest("se.tt.jobs.finished", refThread)
+		reached("an event with the ref", "ref", "broad")
+
+		ingest("se.tt.jobs.finished", refOther)
+		reached("an event with another ref", "broad")
+
+		ingest("se.tt.wires.updated", refOther, refThread)
+		reached("an event of the prefix with the ref among others",
+			"prefix", "ref", "broad")
+	})
 }

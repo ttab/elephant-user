@@ -234,9 +234,8 @@ the `/twirp/` mount, waits for the next major release and for
 frozen until the clients have moved to it.
 
 **More of the feed.** Comment writes reach the document's subscribers and
-the users they mention, but not a thread's other participants. A subscription
-covers a whole document; there is no narrower one. Settings, inbox and system
-messages write no feed rows yet, so unit and org keys only get rows from an
+the users they mention, but not a thread's other participants. Settings,
+inbox and system messages write no feed rows yet, so unit and org keys only get rows from an
 `Ingest` that names them. Feed rows have no read state. Each is a later
 change; [ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says
 what the feed's shape keeps open for them.

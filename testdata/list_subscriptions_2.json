@@ -1,0 +1,40 @@
+{
+  "subscriptions": [
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000001",
+      "expires": "2023-01-10T20:06:37+01:00"
+    },
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000001",
+      "expires": "2023-01-10T20:06:37+01:00",
+      "doc_only": true
+    },
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000001",
+      "expires": "2023-01-10T20:06:37+01:00",
+      "ref_uuid": "b8000000-0000-4000-8000-000000000001"
+    },
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000001",
+      "expires": "2023-01-10T20:06:37+01:00",
+      "kind_prefix": "se.tt.wires"
+    },
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000001",
+      "expires": "2023-01-10T20:06:37+01:00",
+      "kind_prefix": "se.tt.wires",
+      "ref_uuid": "b8000000-0000-4000-8000-000000000001"
+    },
+    {
+      "user": "core://user/alice",
+      "document_uuid": "a8000000-0000-4000-8000-000000000002",
+      "expires": "2023-01-10T20:06:37+01:00",
+      "doc_only": true
+    }
+  ]
+}
