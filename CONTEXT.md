@@ -204,8 +204,10 @@ _Avoid_: Publisher, sender, source
 
 **Subscription**:
 A user's interest in one document, with an expiry or none: while it lives,
-the document's events become notifications under that user's key. Only users
-subscribe; claims need none.
+the document's events it matches become notifications under that user's key.
+It covers every event on the document unless narrowed to a kind prefix, a
+referenced uuid or events without refs, and a user may hold several. Only
+users subscribe; claims need none.
 _Avoid_: Follow, watch, interest
 
 **Replay window**:

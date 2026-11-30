@@ -1,7 +1,6 @@
 package internal
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,6 +175,28 @@ func insertNotifications(
 	return written, nil
 }
 
+// lockNotificationSequences upserts and row-locks the sequence rows of the
+// keys in sorted order without advancing them, for a writer that writes
+// several events with different key sets in one transaction: locking the
+// union up front keeps the sequence row locks in sorted order across the
+// events, which insertNotifications alone only does within one.
+func lockNotificationSequences(
+	ctx context.Context, q *postgres.Queries, keys []string,
+) error {
+	sorted := slices.Clone(keys)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+
+	for _, key := range sorted {
+		err := q.LockNotificationSequence(ctx, key)
+		if err != nil {
+			return fmt.Errorf("lock notification sequence: %w", err)
+		}
+	}
+
+	return nil
+}
+
 // marshalNotificationData encodes refs as a JSON array and meta as a JSON
 // object, empty rather than null when there is nothing to say.
 func marshalNotificationData(
@@ -288,17 +309,20 @@ func notificationFromRow(r postgres.Notification) (Notification, error) {
 	return n, nil
 }
 
-// Subscribe subscribes the subject to the documents of the items and
-// returns the subscriptions as stored, ordered by document uuid.
-// Subscribing again replaces the expiry. An item without a lifetime gets
-// the store's default TTL. When a document is given twice, the last item
-// for it stands.
+// Subscribe subscribes the subject to the items and returns the
+// subscriptions as stored, ordered by document uuid, kind prefix, ref uuid
+// and doc only. An item without a lifetime gets the store's default TTL.
+// When a subscription is given twice, the last item for it stands.
+//
+// Subscribing again to an existing subscription refreshes it: a permanent
+// one stays permanent, and an expiring one keeps the later of the two
+// expiries. Shortening a subscription is an unsubscribe.
 func (s *PGStore) Subscribe(
 	ctx context.Context, subject string, items []SubscriptionItem,
 ) ([]Subscription, error) {
 	now := time.Now()
 
-	byDocument := make(map[uuid.UUID]Subscription, len(items))
+	byKey := make(map[SubscriptionKey]Subscription, len(items))
 
 	for _, item := range items {
 		expires, err := s.subscriptionExpiry(item, now)
@@ -309,33 +333,50 @@ func (s *PGStore) Subscribe(
 		sub := Subscription{
 			Subject:      subject,
 			DocumentUUID: item.DocumentUUID,
+			KindPrefix:   item.KindPrefix,
+			RefUUID:      item.RefUUID,
+			DocOnly:      item.DocOnly,
 		}
 
 		if !item.Permanent {
 			sub.Expires = &expires
 		}
 
-		byDocument[item.DocumentUUID] = sub
+		byKey[sub.Key()] = sub
 	}
 
-	// Upsert in document order so that two subscribes of one subject to
-	// overlapping documents lock the rows in the same order.
-	subs := slices.SortedFunc(maps.Values(byDocument),
+	// Upsert in key order so that two subscribes of one subject to
+	// overlapping subscriptions lock the rows in the same order.
+	subs := slices.SortedFunc(maps.Values(byKey),
 		func(a, b Subscription) int {
-			return bytes.Compare(a.DocumentUUID[:], b.DocumentUUID[:])
+			return compareSubscriptionKeys(a.Key(), b.Key())
 		})
+
+	stored := make([]Subscription, len(subs))
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		for _, sub := range subs {
-			err := q.UpsertSubscription(ctx, postgres.UpsertSubscriptionParams{
+		for i, sub := range subs {
+			row, err := q.UpsertSubscription(ctx, postgres.UpsertSubscriptionParams{
 				Subject:      sub.Subject,
 				DocumentUuid: sub.DocumentUUID,
+				KindPrefix:   sub.KindPrefix,
+				RefUuid:      sub.RefUUID,
+				DocOnly:      sub.DocOnly,
 				ExpiresAt:    pg.PTime(sub.Expires),
 			})
 			if err != nil {
 				return fmt.Errorf("upsert subscription: %w", err)
+			}
+
+			stored[i] = Subscription{
+				Subject:      row.Subject,
+				DocumentUUID: row.DocumentUuid,
+				KindPrefix:   row.KindPrefix,
+				RefUUID:      row.RefUuid,
+				DocOnly:      row.DocOnly,
+				Expires:      timePointer(row.ExpiresAt),
 			}
 		}
 
@@ -345,7 +386,7 @@ func (s *PGStore) Subscribe(
 		return nil, err
 	}
 
-	return subs, nil
+	return stored, nil
 }
 
 // subscriptionExpiry normalises the lifetime of an item into an expiry. A
@@ -383,15 +424,18 @@ func (s *PGStore) subscriptionExpiry(
 	}
 }
 
-// Unsubscribe removes the subject's subscriptions to the documents.
-// Documents the subject is not subscribed to are ignored.
+// Unsubscribe removes the subject's broad subscriptions to the documents,
+// the ones that match every event on the document. Narrower subscriptions
+// to the documents stay; UnsubscribeKeys removes those. Documents the
+// subject is not subscribed to are ignored.
 func (s *PGStore) Unsubscribe(
 	ctx context.Context, subject string, documentUUIDs []uuid.UUID,
 ) error {
-	_, err := s.q.DeleteSubscriptions(ctx, postgres.DeleteSubscriptionsParams{
-		Subject:       subject,
-		DocumentUuids: documentUUIDs,
-	})
+	_, err := s.q.DeleteDocumentSubscriptions(ctx,
+		postgres.DeleteDocumentSubscriptionsParams{
+			Subject:       subject,
+			DocumentUuids: documentUUIDs,
+		})
 	if err != nil {
 		return fmt.Errorf("delete subscriptions: %w", err)
 	}
@@ -399,8 +443,42 @@ func (s *PGStore) Unsubscribe(
 	return nil
 }
 
+// UnsubscribeKeys removes the subject's subscriptions with exactly the
+// given keys. Keys the subject has no subscription for are ignored.
+func (s *PGStore) UnsubscribeKeys(
+	ctx context.Context, subject string, keys []SubscriptionKey,
+) error {
+	sorted := slices.SortedFunc(slices.Values(keys), compareSubscriptionKeys)
+	sorted = slices.Compact(sorted)
+
+	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
+		q := postgres.New(tx)
+
+		for _, key := range sorted {
+			_, err := q.DeleteSubscription(ctx, postgres.DeleteSubscriptionParams{
+				Subject:      subject,
+				DocumentUuid: key.DocumentUUID,
+				KindPrefix:   key.KindPrefix,
+				RefUuid:      key.RefUUID,
+				DocOnly:      key.DocOnly,
+			})
+			if err != nil {
+				return fmt.Errorf("delete subscription: %w", err)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
 // ListSubscriptions returns the subject's live subscriptions, ordered by
-// document uuid. Live means permanent or expiring in the future.
+// document uuid, kind prefix, ref uuid and doc only. Live means permanent
+// or expiring in the future.
 func (s *PGStore) ListSubscriptions(
 	ctx context.Context, subject string,
 ) ([]Subscription, error) {
@@ -418,6 +496,9 @@ func (s *PGStore) ListSubscriptions(
 		res[i] = Subscription{
 			Subject:      r.Subject,
 			DocumentUUID: r.DocumentUuid,
+			KindPrefix:   r.KindPrefix,
+			RefUUID:      r.RefUuid,
+			DocOnly:      r.DocOnly,
 			Expires:      timePointer(r.ExpiresAt),
 		}
 	}
@@ -426,35 +507,58 @@ func (s *PGStore) ListSubscriptions(
 }
 
 // ListDocumentSubscribers returns the subjects with a live subscription to
-// the document, sorted: the keys a document event is written under.
+// the document that matches an event of the kind with the refs, sorted and
+// each once: the keys a document event is written under. See Subscription
+// for the match rule.
 func (s *PGStore) ListDocumentSubscribers(
 	ctx context.Context, documentUUID uuid.UUID,
+	kind string, refs []NotificationReference,
 ) ([]string, error) {
-	return listDocumentSubscribers(ctx, s.q, documentUUID)
+	return listDocumentSubscribers(ctx, s.q, documentUUID, kind, refs)
 }
 
 // listDocumentSubscribers is ListDocumentSubscribers on the given queries,
 // which lets a writer resolve keys inside its own transaction.
 func listDocumentSubscribers(
 	ctx context.Context, q *postgres.Queries, documentUUID uuid.UUID,
+	kind string, refs []NotificationReference,
 ) ([]string, error) {
-	rows, err := q.ListDocumentSubscriptions(ctx, postgres.ListDocumentSubscriptionsParams{
+	subjects, err := q.ListDocumentSubscribers(ctx, postgres.ListDocumentSubscribersParams{
 		DocumentUuid: documentUUID,
 		Now:          pg.Time(time.Now()),
+		Kind:         kind,
+		Refs:         refUUIDs(refs),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list document subscriptions: %w", err)
+		return nil, fmt.Errorf("list document subscribers: %w", err)
 	}
 
-	subjects := make([]string, len(rows))
-
-	for i, r := range rows {
-		subjects[i] = r.Subject
-	}
-
+	// Sorted here as well: the query orders by the database collation,
+	// and the fan-out works in Go's byte order.
 	slices.Sort(subjects)
 
 	return subjects, nil
+}
+
+// refUUIDs returns the uuids of the refs, which a subscription's ref uuid
+// is matched against. Never nil, so that an event without refs is an
+// empty array to the query rather than a NULL one.
+//
+// A mention ref carries the mentioned user's uri rather than a uuid, and
+// is skipped here; the skip goes away when references carry a parsed uuid.
+func refUUIDs(refs []NotificationReference) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(refs))
+
+	for _, ref := range refs {
+		id, err := uuid.Parse(ref.UUID)
+		if err != nil {
+			continue
+		}
+
+		ids = append(ids, id)
+	}
+
+	return ids
 }
 
 // GetNotificationLastID returns the last id the key's sequence has handed

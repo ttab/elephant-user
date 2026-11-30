@@ -220,7 +220,10 @@ func (s *PGStore) removeOldMessages(ctx context.Context) error {
 const cleanerBatchSize = 1000
 
 // removeExpiredSubscriptions deletes subscriptions whose expiry has passed,
-// in batches until none are left.
+// in batches until none are left. The delete repeats the expiry test on
+// the rows it deletes: a subscription refreshed while the delete waited on
+// its row lock has a new expiry by the time the delete gets the row, and
+// Postgres re-checks only the outer conditions on the updated row.
 func (s *PGStore) removeExpiredSubscriptions(ctx context.Context) error {
 	now := pg.Time(time.Now())
 

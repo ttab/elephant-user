@@ -292,7 +292,7 @@ Everything is in Postgres and Postgres is authoritative for all of it.
 | `notification` | the feed: one row per event and key (user, unit or org uri), unique `(key, event_uuid)` | ids per key from `notification_sequence`; retention `NOTIFICATION_RETENTION` (180 days) |
 | `notification_sequence` | per-key id counters for `notification` | never cleaned |
 | `notification_cursor` | a subject's delivered position per key | moves forward only; set to the key's last sequence id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
-| `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent | expired rows deleted by the cleaner |
+| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and doc only; `expires_at` null for permanent | expired rows deleted by the cleaner |
 | `document_schema`, `config_generation`, `config_generation_schema`, `deprecation` | schema configuration | exactly one generation is active |
 | `job_lock` | the cleaner lock | rows are transient |
 | `schema_version` | tern's migration marker | |
@@ -368,6 +368,14 @@ the four tables, and every notification, subscription and cursor with them.
 DESC)`, which serves `ListNotifications`. It changes no row and no code
 depends on it: run it before or after the deploy, no service window. A
 rollback drops the index.
+
+`schema/009_subscription_dimensions.sql` (v1.11.0) adds the `kind_prefix`,
+`ref_uuid` and `doc_only` columns to `notification_subscription` and widens
+its primary key to them. The defaults keep every existing row a subscription
+to everything on its document. Run it before the deploy, no service window.
+A rollback first deletes every narrowed subscription, since the old primary
+key cannot hold two rows for one subject and document, then restores the
+key and drops the columns.
 
 The `job_lock` table is elephantine's; `schema/vendor.json` declares that and
 `001_messages.sql` asserts it created the table by hand

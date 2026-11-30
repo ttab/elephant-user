@@ -31,7 +31,7 @@ var _ CommentsStore = &PGStore{}
 // Posting to a resolved thread reopens it.
 //
 // A post writes a created event to the feed, and a post that reopens the
-// thread a reopened event after it, see writeCommentEvent. A repeat writes
+// thread a reopened event after it, see writeCommentEvents. A repeat writes
 // nothing.
 func (s *PGStore) CreateComment(
 	ctx context.Context, comment Comment,
@@ -130,48 +130,27 @@ func (s *PGStore) CreateComment(
 			return err
 		}
 
-		// The subscribers are read once for both events: read again
-		// for the reopened event, a subscriber committed in between
-		// would add a sequence row lock out of sorted order. The
-		// created event addresses a superset of the keys of the
-		// reopened event, so it goes first: the second fan-out then
-		// locks no sequence row the first did not.
-		subscribers, err := listDocumentSubscribers(ctx, q, row.DocumentUuid)
-		if err != nil {
-			return err
-		}
-
-		n, err := writeCommentEvent(ctx, q, subscribers, commentChange{
+		changes := []commentChange{{
 			Kind:         CommentEventKindCreated,
 			DocumentUUID: row.DocumentUuid,
 			ThreadUUID:   row.UUID,
 			CommentUUID:  comment.UUID,
 			Actor:        comment.Author,
 			Mentioned:    mentioned,
-		})
-		if err != nil {
-			return err
+		}}
+
+		if reopened {
+			changes = append(changes, commentChange{
+				Kind:         CommentEventKindReopened,
+				DocumentUUID: row.DocumentUuid,
+				ThreadUUID:   row.UUID,
+				Actor:        comment.Author,
+			})
 		}
 
-		written += n
+		written, err = writeCommentEvents(ctx, q, changes...)
 
-		if !reopened {
-			return nil
-		}
-
-		n, err = writeCommentEvent(ctx, q, subscribers, commentChange{
-			Kind:         CommentEventKindReopened,
-			DocumentUUID: row.DocumentUuid,
-			ThreadUUID:   row.UUID,
-			Actor:        comment.Author,
-		})
-		if err != nil {
-			return err
-		}
-
-		written += n
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -358,12 +337,7 @@ func (s *PGStore) UpdateComment(
 			return err
 		}
 
-		subscribers, err := listDocumentSubscribers(ctx, q, thread.DocumentUUID)
-		if err != nil {
-			return err
-		}
-
-		written, err = writeCommentEvent(ctx, q, subscribers, commentChange{
+		written, err = writeCommentEvents(ctx, q, commentChange{
 			Kind:         CommentEventKindUpdated,
 			DocumentUUID: thread.DocumentUUID,
 			ThreadUUID:   thread.UUID,
@@ -452,12 +426,7 @@ func (s *PGStore) DeleteComment(
 			return err
 		}
 
-		subscribers, err := listDocumentSubscribers(ctx, q, thread.DocumentUUID)
-		if err != nil {
-			return err
-		}
-
-		written, err = writeCommentEvent(ctx, q, subscribers, commentChange{
+		written, err = writeCommentEvents(ctx, q, commentChange{
 			Kind:         CommentEventKindDeleted,
 			DocumentUUID: thread.DocumentUUID,
 			ThreadUUID:   thread.UUID,
@@ -587,12 +556,7 @@ func (s *PGStore) setThreadResolved(
 			kind = CommentEventKindResolved
 		}
 
-		subscribers, err := listDocumentSubscribers(ctx, q, thread.DocumentUUID)
-		if err != nil {
-			return err
-		}
-
-		written, err = writeCommentEvent(ctx, q, subscribers, commentChange{
+		written, err = writeCommentEvents(ctx, q, commentChange{
 			Kind:         kind,
 			DocumentUUID: thread.DocumentUUID,
 			ThreadUUID:   thread.UUID,
@@ -623,24 +587,75 @@ type commentChange struct {
 	Mentioned    []string
 }
 
-// writeCommentEvent writes the change to the feed as one event under the
-// keys commentEventKeys resolves from the document's subscribers, inside
+// writeCommentEvents writes each change to the feed as one event, inside
 // the comment write's transaction, and returns the number of rows written
 // for the caller to count after commit. It runs after the comment and
 // thread rows are written: the sequence rows insertNotifications locks are
-// the last locks of the transaction. The caller reads the subscribers once
-// per transaction, with listDocumentSubscribers, so that a write with two
-// events addresses both from the same set.
+// the last locks of the transaction.
 //
-// The event carries the thread's document uuid but no document type, which
-// threads do not store. Its refs are the thread, the comment when there is
-// one, and a mention per newly mentioned user uri.
-func writeCommentEvent(
-	ctx context.Context, q *postgres.Queries,
-	subscribers []string, change commentChange,
+// Every change's keys are resolved before any sequence row is locked, each
+// from the subscribers that match its own kind and refs (see
+// commentEventKeys). With more than one change, the sequence rows of all
+// their keys are then locked together in sorted order, before the first
+// event is written: the events address different key sets, and writing them
+// one by one would lock the second event's rows after the first's, out of
+// sorted order. Resolving all keys first also means a subscriber committed
+// while the write waits on a sequence row is addressed by none of them.
+//
+// The events carry the thread's document uuid but no document type, which
+// threads do not store.
+func writeCommentEvents(
+	ctx context.Context, q *postgres.Queries, changes ...commentChange,
 ) (int, error) {
-	keys := commentEventKeys(subscribers, change)
+	events := make([]NotificationSourceEvent, len(changes))
+	keys := make([][]string, len(changes))
 
+	var allKeys []string
+
+	for i, change := range changes {
+		events[i] = NotificationSourceEvent{
+			Family:       NotificationFamilyComments,
+			Kind:         change.Kind,
+			DocumentUUID: change.DocumentUUID,
+			Refs:         commentEventRefs(change),
+			Actor:        change.Actor,
+			EventUUID:    uuid.New(),
+		}
+
+		subscribers, err := listDocumentSubscribers(ctx, q,
+			change.DocumentUUID, change.Kind, events[i].Refs)
+		if err != nil {
+			return 0, err
+		}
+
+		keys[i] = commentEventKeys(subscribers, change)
+		allKeys = append(allKeys, keys[i]...)
+	}
+
+	if len(changes) > 1 {
+		err := lockNotificationSequences(ctx, q, allKeys)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	var written int
+
+	for i, event := range events {
+		rows, err := insertNotifications(ctx, q, event, keys[i])
+		if err != nil {
+			return 0, fmt.Errorf("write %s feed rows: %w", event.Kind, err)
+		}
+
+		written += len(rows)
+	}
+
+	return written, nil
+}
+
+// commentEventRefs returns the refs of a change's event: the thread, the
+// comment when there is one, and a mention per newly mentioned user uri.
+func commentEventRefs(change commentChange) []NotificationReference {
 	refs := []NotificationReference{{
 		Rel:  CommentRefThread,
 		UUID: change.ThreadUUID.String(),
@@ -660,30 +675,19 @@ func writeCommentEvent(
 		})
 	}
 
-	written, err := insertNotifications(ctx, q, NotificationSourceEvent{
-		Family:       NotificationFamilyComments,
-		Kind:         change.Kind,
-		DocumentUUID: change.DocumentUUID,
-		Refs:         refs,
-		Actor:        change.Actor,
-		EventUUID:    uuid.New(),
-	}, keys)
-	if err != nil {
-		return 0, fmt.Errorf("write %s feed rows: %w", change.Kind, err)
-	}
-
-	return len(written), nil
+	return refs
 }
 
 // commentEventKeys returns the feed keys a comment change is written
-// under: the live subscribers of the thread's document and the newly
-// mentioned users, without the actor, who never gets a row for their own
-// change. A reader who is both gets one row, as the event is written once.
+// under: the document's subscribers that match the change's event and the
+// newly mentioned users, without the actor, who never gets a row for their
+// own change. A reader who is both gets one row, as the event is written
+// once.
 //
 // Thread participants (the thread's creator, its comment authors, the users
 // mentioned in it) are the open addition: if they become keys, they are a
-// query on the thread read once per transaction next to the subscribers,
-// for the same reason.
+// query on the thread resolved next to the subscribers, before any sequence
+// row is locked.
 func commentEventKeys(subscribers []string, change commentChange) []string {
 	keys := slices.Clone(subscribers)
 

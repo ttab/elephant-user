@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"time"
 
@@ -83,18 +85,75 @@ type NotificationEvent struct {
 
 // SubscriptionItem asks for a subscription to a document. At most one of
 // TTL, Until and Permanent is given; none means the store's default TTL.
+// KindPrefix, RefUUID and DocOnly narrow it, see Subscription; their zero
+// values ask for every event on the document.
 type SubscriptionItem struct {
 	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
 	TTL          time.Duration
 	Until        *time.Time
 	Permanent    bool
 }
 
-// Subscription is a subject's interest in a document: document events
-// become rows under the subject's key while it lives. Expires is nil for a
-// permanent subscription.
+// Subscription is a subject's interest in a document: matching document
+// events become rows under the subject's key while it lives. Expires is nil
+// for a permanent subscription.
+//
+// A subscription is identified by all of Subject, DocumentUUID, KindPrefix,
+// RefUUID and DocOnly, and the last three narrow what it matches. An empty
+// KindPrefix matches every kind, else an event whose kind is the prefix or
+// starts with the prefix followed by a dot. A nil RefUUID matches every
+// event, else an event with the uuid among its refs. DocOnly matches only
+// events without refs. The zero values together match every event on the
+// document, the broad subscription.
 type Subscription struct {
 	Subject      string
 	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
 	Expires      *time.Time
+}
+
+// SubscriptionKey identifies one of a subject's subscriptions.
+type SubscriptionKey struct {
+	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
+}
+
+// Key returns what identifies the subscription for its subject.
+func (s Subscription) Key() SubscriptionKey {
+	return SubscriptionKey{
+		DocumentUUID: s.DocumentUUID,
+		KindPrefix:   s.KindPrefix,
+		RefUUID:      s.RefUUID,
+		DocOnly:      s.DocOnly,
+	}
+}
+
+// compareSubscriptionKeys orders keys by document uuid, kind prefix, ref
+// uuid and doc only, false first. The store upserts in this order, so that
+// two subscribes of one subject lock their rows in the same order.
+func compareSubscriptionKeys(a, b SubscriptionKey) int {
+	return cmp.Or(
+		bytes.Compare(a.DocumentUUID[:], b.DocumentUUID[:]),
+		cmp.Compare(a.KindPrefix, b.KindPrefix),
+		bytes.Compare(a.RefUUID[:], b.RefUUID[:]),
+		compareBools(a.DocOnly, b.DocOnly),
+	)
+}
+
+func compareBools(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
 }

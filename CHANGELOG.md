@@ -29,6 +29,11 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
 - `schema/008_notification_key_created.sql` adds an index on `notification
   (key, created DESC, id DESC)` for `ListNotifications`. Run it before or
   after the deploy; no service window. A rollback drops the index.
+- `schema/009_subscription_dimensions.sql` adds `kind_prefix`, `ref_uuid`
+  and `doc_only` to `notification_subscription` and makes them part of its
+  primary key; the defaults keep existing rows subscribed to everything on
+  the document. Run it before the deploy; no service window. A rollback
+  deletes the narrowed subscriptions first.
 
 Changes:
 
@@ -50,6 +55,12 @@ Changes:
   thread, the comment and the newly mentioned users as refs. A post to a resolved
   thread writes `created` and then `reopened`. See
   [Comments](docs/architecture.md#comments). (#109)
+- A subscription can be narrowed to a kind prefix, to events referring to
+  a given uuid, or to events without refs, and one user may hold several
+  narrowed subscriptions to a document next to a broad one; an event goes
+  to each matching subscriber once. Subscribing again never shortens a
+  subscription or makes a permanent one expire. The match rule is under
+  [The notification feed](docs/architecture.md#the-notification-feed).
 - New flags `--subscription-ttl` (`SUBSCRIPTION_TTL`, default `24h`), the
   lifetime of a notification subscription that gives none of its own, and
   `--notification-retention` (`NOTIFICATION_RETENTION`, default `4320h`, 180

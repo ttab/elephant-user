@@ -51,6 +51,7 @@ type NotificationsStore interface {
 	) ([]Subscription, error)
 	ListDocumentSubscribers(
 		ctx context.Context, documentUUID uuid.UUID,
+		kind string, refs []NotificationReference,
 	) ([]string, error)
 	ListNotificationsAfterID(
 		ctx context.Context, key string, afterID int64,
@@ -444,11 +445,12 @@ func notificationToRPC(n Notification) *userv1.Notification {
 }
 
 // Ingest implements [userv1connect.NotificationsServiceHandler]. Without a
-// recipient the event is written under every live subscriber of the
-// document, and a document without subscribers writes nothing; with one it
-// is written under that key only, which must be a user uri in one of its
-// three forms (see isUserURI), a core://unit/ uri or a core://org/ uri. A
-// repeated event_uuid writes nothing new under a key that has it.
+// recipient the event is written under every subject with a live
+// subscription to the document that matches the event's kind and refs, and
+// an event that matches none writes nothing; with one it is written under
+// that key only, which must be a user uri in one of its three forms (see
+// isUserURI), a core://unit/ uri or a core://org/ uri. A repeated
+// event_uuid writes nothing new under a key that has it.
 func (s *NotificationsService) Ingest(
 	ctx context.Context, req *connect.Request[userv1.IngestRequest],
 ) (*connect.Response[userv1.IngestResponse], error) {
@@ -468,7 +470,7 @@ func (s *NotificationsService) Ingest(
 		return nil, rpc.RequiredArgument("kind")
 	}
 
-	err = checkReverseDomainNotation(msg.Kind)
+	err = checkReverseDomainNotation(msg.Kind, kindMinLabels)
 	if err != nil {
 		return nil, rpc.InvalidArgument("kind", err.Error())
 	}
@@ -510,7 +512,8 @@ func (s *NotificationsService) Ingest(
 	keys := []string{msg.Recipient}
 
 	if msg.Recipient == "" {
-		keys, err = s.store.ListDocumentSubscribers(ctx, documentUUID)
+		keys, err = s.store.ListDocumentSubscribers(
+			ctx, documentUUID, msg.Kind, refs)
 		if err != nil {
 			return nil, rpc.Internalf("list document subscribers: %w", err)
 		}
