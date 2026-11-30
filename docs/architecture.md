@@ -562,10 +562,9 @@ are lost. The subscriber calls `RereadStreams` on every reconnect
 (`pg.WithOnReconnect`), which sends a sentinel event with an empty key
 in-process through the `Notifications` fan-out; every open stream on the
 replica takes it as a flag, the way it flags a dropped wakeup, and re-reads
-all of its keys. The hook runs before
-the new LISTEN is in place, so a row committed between a stream's re-read and
-the LISTEN going live waits for the next wakeup on its key, or the next
-stream's replay.
+all of its keys. The hook runs once the new LISTENs are in place, so a row
+committed while the streams re-read is queued on the connection and announced
+right after; nothing falls between the re-read and the subscription.
 
 **Keepalive.** A timer started after the replay and restarted on every send
 sends a `Keepalive` with the server time, RFC3339 with fractional seconds,

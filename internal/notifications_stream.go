@@ -138,7 +138,9 @@ func (s *NotificationsService) Stream(
 // from its positions, the way it recovers from a dropped wakeup. It is the
 // LISTEN subscriber's reconnect hook, see pg.WithOnReconnect: notifies sent
 // while the connection was down are lost, and the re-read pushes the rows
-// they announced. It sends the reread sentinel, an event with an empty key,
+// they announced. The hook runs once the LISTENs are in place, so a row
+// committed during the re-read is announced right after it and nothing
+// falls in between. It sends the reread sentinel, an event with an empty key,
 // in-process through the fan-out, whose listeners are the open streams;
 // nothing goes through Postgres.
 func (s *NotificationsService) RereadStreams(_ context.Context) error {
