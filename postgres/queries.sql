@@ -453,6 +453,16 @@ DO UPDATE SET
   last_id = notification_sequence.last_id + 1
 RETURNING last_id;
 
+-- name: LockNotificationSequence :exec
+INSERT INTO notification_sequence(
+      key, last_id
+) VALUES (
+      @key, 0
+)
+ON CONFLICT(key)
+DO UPDATE SET
+  last_id = notification_sequence.last_id;
+
 -- name: GetNotificationLastID :one
 SELECT last_id
 FROM notification_sequence
@@ -494,32 +504,55 @@ FROM notification
 WHERE key = ANY(@keys::text[])
       AND event_uuid = @event_uuid;
 
--- name: ListDocumentSubscriptions :many
-SELECT subject, document_uuid, expires_at
+-- name: ListDocumentSubscribers :many
+SELECT DISTINCT subject
 FROM notification_subscription
 WHERE document_uuid = @document_uuid
-      AND (expires_at IS NULL OR expires_at > @now);
+      AND (expires_at IS NULL OR expires_at > @now)
+      AND (kind_prefix = ''
+           OR kind_prefix = @kind::text
+           OR starts_with(@kind::text, kind_prefix || '.'))
+      AND (ref_uuid = '00000000-0000-0000-0000-000000000000'
+           OR ref_uuid = ANY(@refs::uuid[]))
+      AND (NOT doc_only OR cardinality(@refs::uuid[]) = 0)
+ORDER BY subject;
 
--- name: UpsertSubscription :exec
+-- name: UpsertSubscription :one
 INSERT INTO notification_subscription (
-      subject, document_uuid, expires_at
+      subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at
 ) VALUES (
-      @subject, @document_uuid, @expires_at
+      @subject, @document_uuid, @kind_prefix, @ref_uuid, @doc_only, @expires_at
 )
-ON CONFLICT (subject, document_uuid) DO UPDATE
-SET expires_at = EXCLUDED.expires_at;
+ON CONFLICT (subject, document_uuid, kind_prefix, ref_uuid, doc_only) DO UPDATE
+SET expires_at = CASE
+      WHEN notification_subscription.expires_at IS NULL
+           OR EXCLUDED.expires_at IS NULL THEN NULL
+      ELSE GREATEST(notification_subscription.expires_at, EXCLUDED.expires_at)
+    END
+RETURNING subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at;
 
--- name: DeleteSubscriptions :execrows
+-- name: DeleteDocumentSubscriptions :execrows
 DELETE FROM notification_subscription
 WHERE subject = @subject
-      AND document_uuid = ANY(@document_uuids::uuid[]);
+      AND document_uuid = ANY(@document_uuids::uuid[])
+      AND kind_prefix = ''
+      AND ref_uuid = '00000000-0000-0000-0000-000000000000'
+      AND NOT doc_only;
+
+-- name: DeleteSubscription :execrows
+DELETE FROM notification_subscription
+WHERE subject = @subject
+      AND document_uuid = @document_uuid
+      AND kind_prefix = @kind_prefix
+      AND ref_uuid = @ref_uuid
+      AND doc_only = @doc_only;
 
 -- name: ListSubscriptions :many
-SELECT subject, document_uuid, expires_at
+SELECT subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at
 FROM notification_subscription
 WHERE subject = @subject
       AND (expires_at IS NULL OR expires_at > @now)
-ORDER BY document_uuid;
+ORDER BY document_uuid, kind_prefix, ref_uuid, doc_only;
 
 -- name: GetNotificationCursors :many
 SELECT subject, key, position
@@ -537,12 +570,13 @@ SET position = GREATEST(notification_cursor.position, EXCLUDED.position);
 
 -- name: DeleteExpiredSubscriptions :execrows
 DELETE FROM notification_subscription
-WHERE (subject, document_uuid) IN (
-      SELECT s.subject, s.document_uuid
+WHERE (subject, document_uuid, kind_prefix, ref_uuid, doc_only) IN (
+      SELECT s.subject, s.document_uuid, s.kind_prefix, s.ref_uuid, s.doc_only
       FROM notification_subscription AS s
       WHERE s.expires_at <= @now
       LIMIT sqlc.arg('limit')::bigint
-);
+)
+      AND expires_at <= @now;
 
 -- name: DeleteOldNotifications :execrows
 DELETE FROM notification

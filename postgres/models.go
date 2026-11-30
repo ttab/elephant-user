@@ -331,6 +331,9 @@ type NotificationSubscription struct {
 	Subject      string
 	DocumentUuid uuid.UUID
 	ExpiresAt    pgtype.Timestamptz
+	KindPrefix   string
+	RefUuid      uuid.UUID
+	DocOnly      bool
 }
 
 type Property struct {
