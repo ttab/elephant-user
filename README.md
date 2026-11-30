@@ -11,10 +11,12 @@ repository documents, with access decided by the caller's permissions on the
 document in elephant-repository). Everything lives in Postgres and is served
 over Twirp and Connect as four services: `Settings`, `Messages`, `Comments` and
 `Configuration`. A fifth, `NotificationsService`, is Connect only: users
-subscribe to documents (`Subscribe`, `Unsubscribe`, `ListSubscriptions`),
-producers record events with `Ingest`, which only the `user_notify` scope may
-call, comment writes record their own for the document's subscribers and
-mentioned users, and a user lists the rows under its sub, org and units with
+subscribe to documents, broadly or narrowed by kind prefix, ref or
+document-only (`Subscribe`, `Unsubscribe`, `ListSubscriptions`), producers
+record events with `Ingest`, which only the `user_notify` scope may call,
+comment writes record their own for the matching subscribers and the
+mentioned users and subscribe the thread's authors and mentioned users to
+it, and a user lists the rows under its sub, org and units with
 `ListNotifications` and receives them as they are written on one long-lived
 `Stream`. Every other RPC needs the `user` scope.
 
@@ -41,9 +43,14 @@ and run it, and what every configuration flag does. The design lives in
 | [`docs/architecture.md`](docs/architecture.md) | How the service is built: the process model, the write, long-poll and stream paths, id assignment, the notification feed, schemas and config generations, the RPC surface and scopes. Start here to understand the system. |
 | [`docs/ops.md`](docs/ops.md) | The operator's-eye view: dependencies, deployment shape, data flows, the bootstrap order, migrations, and the failure modes with the signal that shows each one. |
 | [`docs/observability.md`](docs/observability.md) | Every metric the service exports and what a change in it means. |
-| [`CONTEXT.md`](CONTEXT.md) | What the words mean: owner, recipient, reader, broadcast, read state, thread, document permission, key, subscription, cursor, and where a term narrows the platform's. |
-| [`docs/adr/`](docs/adr/0001-inbox-shared-row-with-per-reader-state.md) | Why decisions went the way they did: inbox (0001), comment access ([0002](docs/adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](docs/adr/0003-notification-feed-is-a-keyed-log.md)). |
+| [`CONTEXT.md`](CONTEXT.md) | What the words mean: owner, recipient, reader, broadcast, read state, thread, document permission, key, subscription, ref, thread subscription, cursor, and where a term narrows the platform's. |
+| [`docs/adr/`](docs/adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did; the records are listed under the table. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed for a consumer, with the deploy procedure where one is needed. |
+
+The decision records: [0001](docs/adr/0001-inbox-shared-row-with-per-reader-state.md) the shared-row inbox,
+[0002](docs/adr/0002-comment-access-follows-the-repository-document.md) comment access,
+[0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) the keyed feed,
+[0004](docs/adr/0004-subscriptions-narrow-on-the-document.md) subscriptions narrowed on the document.
 
 The documents link to each other by heading, and a renamed heading otherwise
 breaks a link silently, so `mage docs:links` checks that every relative link
@@ -234,9 +241,14 @@ the `/twirp/` mount, waits for the next major release and for
 `NotificationsService.Stream`, which is served; the `Messages` RPC shapes stay
 frozen until the clients have moved to it.
 
-**More of the feed.** Comment writes reach the document's subscribers, the
-users they mention and the thread's participants. Settings,
-inbox and system messages write no feed rows yet, so unit and org keys only get rows from an
-`Ingest` that names them. Feed rows have no read state. Each is a later
-change; [ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says
-what the feed's shape keeps open for them.
+**More of the feed.** Settings, inbox and system messages write no feed rows
+yet, so unit and org keys only get rows from an `Ingest` that names them.
+Feed rows have no read state. Each is a later change;
+[ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says what the
+feed's shape keeps open for them.
+
+**Mute.** A user can unsubscribe from a thread, but their next post or
+mention there subscribes them again, and nothing declines a document for
+good. A mute needs a precedence rule first, and
+[ADR-0004](docs/adr/0004-subscriptions-narrow-on-the-document.md) names the
+two candidates.

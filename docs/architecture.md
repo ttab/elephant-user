@@ -10,7 +10,12 @@ notification feed, and the RPC surface with the scopes that guard it. Start here
 | [`ops.md`](ops.md) | Dependencies, deployment shape, bootstrap order, failure modes and their signals. |
 | [`observability.md`](observability.md) | Every metric the service exports and what a change in it means. |
 | [`../CONTEXT.md`](../CONTEXT.md) | What the words mean: the service's own vocabulary. |
-| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did: the shared-row inbox (0001), comment access ([0002](adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](adr/0003-notification-feed-is-a-keyed-log.md)), narrowed subscriptions ([0004](adr/0004-subscriptions-narrow-on-the-document.md)). |
+| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did; the records are listed under the table. |
+
+The decision records: [0001](adr/0001-inbox-shared-row-with-per-reader-state.md) the shared-row inbox,
+[0002](adr/0002-comment-access-follows-the-repository-document.md) comment access,
+[0003](adr/0003-notification-feed-is-a-keyed-log.md) the keyed feed,
+[0004](adr/0004-subscriptions-narrow-on-the-document.md) subscriptions narrowed on the document.
 
 This document does not say what to do when something breaks (that is
 `ops.md`) or what a metric means (`observability.md`). It links to the code
@@ -312,7 +317,7 @@ this shape is [ADR-0003](adr/0003-notification-feed-is-a-keyed-log.md).
 | `notification` | the rows, `(key, id)` primary, `(key, event_uuid)` unique |
 | `notification_sequence` | one row per key, the last id handed out under it |
 | `notification_cursor` | a subject's delivered position per key |
-| `notification_subscription` | a subject's interest in a document, narrowed by kind prefix, ref uuid and doc only; `expires_at` null for permanent |
+| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and `doc_only`; `expires_at` null for permanent |
 
 **Keys.** A reader's keys are its token's claims: the subject, the org and
 every unit, the set `getAllOwners` gives, and nothing else. A unit or org key
@@ -347,26 +352,26 @@ with an expiry, made through `Subscribe`, so one subject can hold a broad and
 several narrow subscriptions to the same document side by side. A
 subscription matches an event on its document when all three hold:
 
-- `kind_prefix` is empty, equals the event's kind, or is a prefix of it that
-  ends on a label boundary: `se.tt.wires` matches `se.tt.wires.created` but
-  not `se.tt.wiresmeta.x`;
-- `ref_uuid` is the nil uuid, or is among the uuids of the event's refs;
-- `doc_only` is false, or the event has no refs at all.
+- the kind prefix is empty, equals the event's kind, or is a prefix of it
+  that ends on a label boundary: `se.tt.wires` matches `se.tt.wires.created`
+  but not `se.tt.wiresmeta.x`;
+- the ref uuid is the nil uuid, or is among the uuids of the event's refs;
+- `doc_only` is false, or the event has no refs at all (document-only).
 
-The defaults, empty, nil and false, make the broad subscription, every event
-on the document. A document event becomes rows under the subjects with a
-live, matching subscription, each once however many of its subscriptions
-match, read inside the writing transaction (`listDocumentSubscribers`, which
-takes the event's kind and refs and derives the uuids itself; a `mention`
-ref, whose `uuid` is a user uri, is skipped). The key columns are never
-NULL: a NULL cannot sit in a primary key, and an exact-tuple lookup would
-silently miss the row. Subscribing again to an existing tuple refreshes it
-with "permanent wins, else the later expiry", so a re-subscribe never
-shortens or ends a subscription; that is an unsubscribe. `Unsubscribe` with
-`document_uuids` removes the broad tuple on each document only, so a client
-that unsubscribes when it closes a document leaves its narrower ones in
-place; its `items` name tuples exactly and remove those (`UnsubscribeKeys`).
-Subscriptions only
+Unset is `''`, the nil uuid and `false`, never NULL, and the tuple with all
+three unset is the broad subscription, every event on the document. Why
+subscriptions narrow this way and not on arbitrary uuids is
+[ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md). A document
+event becomes rows under the subjects with a live, matching subscription,
+each once however many of its subscriptions match, read inside the writing
+transaction (`listDocumentSubscribers`, which matches the uuids of every
+ref, mentions included). Subscribing again to an existing tuple refreshes
+it: permanent wins, else the later expiry, so a re-subscribe never shortens
+or ends a subscription; that is an unsubscribe. `Unsubscribe` with
+`document_uuids` removes the broad subscription on each document only, so a
+client that unsubscribes when it closes a document leaves its narrower ones
+in place; its `items` name tuples exactly and remove those
+(`UnsubscribeKeys`). Subscriptions only
 enter the resolution of document events: a row for a recipient or a mention
 lands under that key whatever its subscriptions, and claims need no
 subscription, since the reader already brings them. Only users subscribe;
@@ -375,8 +380,8 @@ document; rows already written stay until retention, and the cleaner deletes
 the expired subscription. How long a subscription lives, and when a client
 makes one, is the client's policy: the service stores the item's TTL, until
 time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given. The
-one subscription the service makes itself is a comment write's thread
-subscription, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
+only subscriptions the service makes itself are the thread subscriptions of
+comment writes, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
 
 **The write path.** `insertNotifications` is the feed's one writer, called by
 `Ingest` through `InsertNotifications` in a transaction of its own and by the
@@ -511,22 +516,23 @@ rows commit with the comment or not at all, and counts them in
   in `uuid` the uuidv5 of that uri in the URL namespace
   (`uuid.NewSHA1(uuid.NameSpaceURL, []byte(uri))`, `referenceUUIDForURI`),
   which a client can derive from any uri it knows; the refs name only the
-  users the write mentions newly. As a side effect, a subscription whose
-  `ref_uuid` is a user's uuidv5 matches that user's mention events on the
-  document; this is harmless and not a supported feature. No meta.
+  users the write mentions newly. A subscription whose ref uuid is a user's
+  uuidv5 therefore matches that user's mention events on the document, which
+  is harmless and not supported. No meta.
 
 **Comment writes subscribe their participants to the thread.** A post
-subscribes its author and the users it newly mentions, an edit subscribes
-the newly mentioned and refreshes the author, each to the tuple
-`(document, "", thread uuid, false)`: the thread subscription, which matches
-every event carrying the thread's ref (`subscribeToThread`). A delete, a
-resolve, a reopen and a retried post subscribe nobody. Only user uris are
-subscribed, and a mentioned user without a document access check, like a
-self-subscribe, since the rows carry references only. A thread subscription
-expires `THREAD_SUBSCRIPTION_TTL` (14 days) after the subject's latest post
-or mention in the thread, refreshed by the subscribe rule ("permanent wins,
-else the later expiry"), so a permanent or longer subscription to the same
-tuple is never shortened, and it is never permanent itself. The upserts run
+subscribes its author and the users it mentions, an edit refreshes the
+author and subscribes the newly mentioned, each with a thread subscription:
+the document, no kind prefix, the thread's uuid as the ref, not
+document-only, which matches every event carrying the thread's ref
+(`subscribeToThread`). A delete, a resolve, a reopen and a retried post
+subscribe nobody. Only user uris are subscribed, and a mentioned user without
+a document access check, as for a self-subscribe, since the rows carry
+references only. A thread subscription expires `THREAD_SUBSCRIPTION_TTL`
+(14 days) after the subject's latest post or mention in the thread; the
+refresh rule of [The notification feed](#the-notification-feed) means a
+permanent or longer subscription to the same tuple is never shortened, and
+the service never makes one permanent. The upserts run
 in the write's transaction after the thread row and before the keys are
 resolved, so the author's own subscription exists at resolution and the
 actor is removed from the keys as before. The cleaner sweeps expired
@@ -534,24 +540,18 @@ subscriptions in its own order, so it can deadlock with a post refreshing
 the same rows; Postgres aborts one side, and the post fails once with
 `internal` and succeeds on retry.
 
-What this means in practice, so that the policy can be adjusted later:
+What follows from that:
 
 - An explicit unsubscribe from the thread holds only until the person posts
-  in it or is mentioned in it again. Declining for good would need a mute,
-  which the feed does not have yet.
+  in it or is mentioned in it again. There is no mute.
 - A mention always reaches its user for that one event through the key,
   subscribed or not; the subscription only decides whether they hear the
   replies.
 - The thread's creator needs nothing of their own: posting the first
   comment subscribes them as its author.
 - A resolve or a document deletion does not end the subscriptions; the TTL
-  does.
-
-The TTL is the starting point rather than a permanent subscription because
-going permanent would mean rows the cleaner never removes, a resolve and a
-document deletion that have to unsubscribe the participants, a migration to
-invent expiries if the choice ever has to be undone, and a mute as the only
-way to decline.
+  does. Why a TTL rather than permanent rows is
+  [ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md).
 
 The handlers (`internal/comments_service.go`) check access before they
 touch the store: the document a thread is on decides who may read and write
@@ -669,9 +669,10 @@ the lock is acquired**, then a ticker fires every `CLEANUP_INTERVAL` (default
 `notification_subscription` rows and `notification` rows older than
 `NOTIFICATION_RETENTION` (180 days). The two feed steps delete 1000 rows a
 statement until a statement deletes fewer, so a backlog never holds one long
-transaction. The subscription delete repeats its expiry test on the row it
-deletes: a subscription refreshed while the delete waited on its row lock is
-re-checked against the outer conditions only, and kept. Sweeping on acquisition is what
+transaction. The subscription delete repeats its expiry test outside the
+subquery that picks the batch, because Postgres re-checks only the outer
+conditions on a row that changed while the delete waited for its lock: a
+subscription refreshed by a comment write in that moment is kept. Sweeping on acquisition is what
 makes the interval a ceiling rather than a minimum: a lock that changes hands
 on every deploy would otherwise restart the countdown each time and never
 reach a tick. A failed sweep is logged and left for the next tick without
@@ -859,9 +860,9 @@ The `NotificationsService` RPCs and what they need beyond the scope:
 
 | RPC | Needs | Answers |
 |---|---|---|
-| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored, with `kind_prefix`, `ref_uuid` and `doc_only` |
+| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored, each with its kind prefix, ref uuid and `doc_only` |
 | `Unsubscribe` | for another user, write on every document named by `document_uuids` or `items` | nothing |
-| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions, ordered by document, kind prefix, ref and doc only |
+| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions, ordered by document, kind prefix, ref uuid and `doc_only` |
 | `ListNotifications` | nothing | rows under the caller's sub, org and units, newest first |
 | `Stream` | nothing | a stream: rows after the caller's cursors, then live rows and keepalives |
 | `Ingest` | nothing | nothing, so a producer never learns who was subscribed |
@@ -878,20 +879,21 @@ a positive `ttl_seconds`, an `until` in the future, `permanent`, or none for
 `SUBSCRIPTION_TTL`; `expires` is RFC3339 with fractional seconds, empty for a
 permanent subscription. An item narrows with `kind_prefix` (reverse domain
 notation, at least two labels, checked by `checkReverseDomainNotation`),
-`ref_uuid` and `doc_only`, matched as in
-[The notification feed](#the-notification-feed); a nil ref uuid is answered
-as an empty `ref_uuid`. A `ref_uuid` together with `doc_only` would match
-nothing and is refused: the document itself and one thread are two items.
-`Unsubscribe` takes `document_uuids`, which removes each document's broad
-subscription, and `items`, `SubscriptionSelector`s validated like subscribe
-items, which remove exactly the tuples they name; at least one of the two,
-and with both the union is removed. `ListNotifications` takes `limit` 0 as 50 and caps it
+`ref_uuid` and `doc_only`, matched by the rule in
+[The notification feed](#the-notification-feed); an unset ref uuid is
+answered as an empty `ref_uuid`. A `ref_uuid` together with `doc_only` would
+match nothing and is refused: the document itself and one thread are two
+items. `Unsubscribe` takes `document_uuids`, which removes each document's
+broad subscription, and `items`, `SubscriptionSelector`s naming the same
+four fields and validated like subscribe items, which remove exactly the
+tuples they name; one of the two is required, and with both the union is
+removed. `ListNotifications` takes `limit` 0 as 50 and caps it
 at 200, and pages on `created` alone: the next page is the rows created
 strictly before the last row's `created`, so a page that ends inside a group
 of rows sharing one timestamp, one event under several of the caller's keys,
 skips the rest of the group. The stream is what replays exactly. `Ingest`
-without `recipient` writes a row under every live subscriber of the document,
-and nothing when there is none; with one it writes under that key only. An
+without `recipient` writes a row under every subject with a live subscription
+matching the event, and nothing when there is none; with one it writes under that key only. An
 empty `actor` is the caller. A repeated `event_uuid` writes nothing new under a
 key that already has it.
 

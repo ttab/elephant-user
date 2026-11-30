@@ -19,12 +19,12 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
 `user`. See
 [Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
 
-**Behaviour change (comments):** comment writes now subscribe the author and
-the newly mentioned users to the thread, for 14 days by default from their
-latest post or mention in it, so they hear the replies without a
-subscription to the document. Adjust the lifetime with
-`--thread-subscription-ttl`. A user can leave a thread with `Unsubscribe`
-naming the thread's subscription in `items`, which holds until they next post
+**Behaviour change (comments):** comment writes subscribe the author and the
+newly mentioned users to the thread, a thread subscription lasting 14 days
+by default from their latest post or mention in it, so they hear the replies
+without a subscription to the document. Adjust the lifetime with
+`--thread-subscription-ttl`. A user leaves a thread with `Unsubscribe`
+naming the thread subscription in `items`, which holds until they next post
 or are mentioned in it. See [Comments](docs/architecture.md#comments).
 
 **Migrations:**
@@ -36,12 +36,13 @@ or are mentioned in it. See [Comments](docs/architecture.md#comments).
   notification, subscription and cursor in them. (#104)
 - `schema/008_notification_key_created.sql` adds an index on `notification
   (key, created DESC, id DESC)` for `ListNotifications`. Run it before or
-  after the deploy; no service window. A rollback drops the index.
+  after the deploy; no service window. A rollback drops the index. (#112)
 - `schema/009_subscription_dimensions.sql` adds `kind_prefix`, `ref_uuid`
   and `doc_only` to `notification_subscription` and makes them part of its
-  primary key; the defaults keep existing rows subscribed to everything on
-  the document. Run it before the deploy; no service window. A rollback
-  deletes the narrowed subscriptions first.
+  primary key; the defaults keep existing rows broad subscriptions. Run it
+  before the deploy, since without it the subscription RPCs, `Ingest`
+  without a recipient and every comment write fail; no service window. A rollback deletes the narrowed
+  subscriptions first. See [Migrations](docs/ops.md#migrations).
 
 Changes:
 
@@ -52,42 +53,44 @@ Changes:
   itself is under
   [The notification feed](docs/architecture.md#the-notification-feed).
   (#106, #107)
+- A subscription narrows by a kind prefix, a ref uuid or document-only, and a
+  user may hold several to one document beside the broad one; an event goes
+  to each matching subscriber once, and subscribing again never shortens a
+  subscription. `SubscriptionItem` and `Subscription` carry `kind_prefix`,
+  `ref_uuid` and `doc_only`. The match rule is under
+  [The notification feed](docs/architecture.md#the-notification-feed).
+- `Unsubscribe` with `document_uuids` removes only the broad subscription on
+  each document, and its new `items`, `SubscriptionSelector`s, remove
+  subscriptions by exact tuple; one of the two is required. The argument
+  rules and error codes of both RPCs are under
+  [RPC APIs](docs/architecture.md#rpc-apis).
+- A `mention` ref carries the mentioned user's uri in the new `Reference.uri`
+  field and, in `uuid`, the uuidv5 of that uri in the URL namespace, which a
+  client can derive from any uri it knows. `Ingest` refuses a ref with a `uri`
+  as `invalid_argument` naming `refs.N.uri`.
 - `Stream` replays the rows after the caller's server-held cursor for each of
   its keys, no older than `replay_window_seconds`, then sends live rows and a
   `Keepalive` when it has been quiet. It ends with `unauthenticated` when the
   token expires and `unavailable` on a deploy drain; a client reopens it in
   both cases. (#107)
 - Comment writes produce feed rows: `se.ecms.user.comments.created`,
-  `.updated`, `.deleted`, `.resolved` and `.reopened`, under the document's
+  `.updated`, `.deleted`, `.resolved` and `.reopened`, under the matching
   subscribers and each newly mentioned user, never the actor, with the
-  thread, the comment and the newly mentioned users as refs. A post to a resolved
-  thread writes `created` and then `reopened`. See
-  [Comments](docs/architecture.md#comments). (#109)
-- A subscription can be narrowed to a kind prefix, to events referring to
-  a given uuid, or to events without refs, and one user may hold several
-  narrowed subscriptions to a document next to a broad one; an event goes
-  to each matching subscriber once. Subscribing again never shortens a
-  subscription or makes a permanent one expire. On the wire,
-  `SubscriptionItem` takes `kind_prefix` (reverse domain notation, at least
-  two labels), `ref_uuid` and `doc_only`, a ref together with doc only being
-  refused, and `Subscription` echoes them; `Unsubscribe` with
-  `document_uuids` removes only the broad subscription on each document,
-  and its new `items` remove subscriptions exactly by all four dimensions.
-  The match rule is under
-  [The notification feed](docs/architecture.md#the-notification-feed), the
-  error codes under [RPC APIs](docs/architecture.md#rpc-apis).
-- A `mention` ref carries the mentioned user's uri in the new `Reference.uri`
-  field and, in `uuid`, the uuidv5 of that uri in the URL namespace, which a
-  client can derive from any uri it knows. `Ingest` refuses a ref with a `uri`
-  as `invalid_argument` naming `refs.N.uri`.
+  thread, the comment and the newly mentioned users as refs. A post to a
+  resolved thread writes `created` and then `reopened`. See
+  [Comments](docs/architecture.md#comments). (#109, #112)
+- A stream sends a row whose wakeup it missed, while its LISTEN connection
+  was reconnecting or in the moment it opened, ahead of the next row on the
+  key, and a reconnect makes every open stream re-read its keys. Delivery is
+  at-least-once, and a client ignores a row at or below the last id it has
+  seen for the key. (#112)
 - New flags `--subscription-ttl` (`SUBSCRIPTION_TTL`, default `24h`), the
   lifetime of a notification subscription that gives none of its own, and
   `--notification-retention` (`NOTIFICATION_RETENTION`, default `4320h`, 180
   days), how long the cleaner keeps notification feed rows. The cleaner also
   deletes expired subscriptions. (#105)
 - New flag `--thread-subscription-ttl` (`THREAD_SUBSCRIPTION_TTL`, default
-  `336h`, 14 days), the lifetime of the thread subscription a comment write
-  makes for its author and mentioned users.
+  `336h`, 14 days), the lifetime of a comment write's thread subscription.
 - New flags `--stream-keepalive` (`STREAM_KEEPALIVE`, default `20s`), how
   long a stream stays quiet before a keepalive, `--stream-replay-default`
   (`STREAM_REPLAY_DEFAULT`, default `24h`), the replay window of a request
@@ -102,25 +105,16 @@ Changes:
   [docs/observability.md](docs/observability.md#notification-feed). The first
   stage rollout of the stream should be watched from a browser; see
   [long-lived connections](docs/ops.md#long-lived-connections). (#107)
-- A stream no longer loses a row whose wakeup it missed, while its LISTEN
-  connection was reconnecting or in the moment it opened: the next wakeup on
-  the key sends it ahead of the new row, and a reconnect makes every open
-  stream re-read its keys. Delivery is at-least-once, and a client ignores a
-  row at or below the last id it has seen for the key.
-- A post that reopened a resolved thread could deadlock with another feed
-  write, failing one of the two as `internal`, when a subscription to the
-  document committed while the post was being written. Both feed events of
-  such a post now go to the same subscribers, and both writes succeed.
-- Dependency upgrades: elephant-api to v0.30.0, the release carrying the
-  `NotificationsService` and dropping `WaitForComments`. (#106)
-- Dependency upgrades: Go to 1.27.4, elephant-api to v0.32.1 (no change to
-  the user protos), elephantine to v0.33.0, pgx to v5.13.0, connect to
-  v1.21.1 and the Prometheus client to v1.25.0. From elephantine: a token
-  bound to a key (a `cnf` claim) is refused, since this service does not
-  verify DPoP proofs; the `org` claim falls back to the nexus realm's
-  `orgs` membership when a token has no `org`, which is what the org feed
-  key reads; and the LISTEN subscriber's reconnect hook now runs after the
-  `LISTEN`s are in place.
+- Dependency upgrades: Go to 1.27.4, elephant-api past v0.32.1 to the
+  version carrying `NotificationsService` with the subscription dimensions
+  and `Reference.uri` (`WaitForComments` went in v0.30.0), elephantine to
+  v0.33.0, pgx to v5.13.0, connect to v1.21.1 and the Prometheus client to
+  v1.25.0. (#106, #112)
+- From elephantine v0.33.0: a token bound to a key (a `cnf` claim) is
+  refused, since this service does not verify DPoP proofs, and the `org`
+  claim falls back to the nexus realm's `orgs` membership when a token has
+  no `org`, which is what the org feed key reads. The LISTEN subscriber's
+  reconnect hook now runs after the `LISTEN`s are in place. (#112)
 
 ## [v1.10.0] - 2026-11-16
 

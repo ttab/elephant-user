@@ -205,10 +205,18 @@ _Avoid_: Publisher, sender, source
 **Subscription**:
 A user's interest in one document, with an expiry or none: while it lives,
 the document's events it matches become notifications under that user's key.
-It covers every event on the document unless narrowed to a kind prefix, a
-referenced uuid or events without refs, and a user may hold several. Only
-users subscribe; claims need none.
+It covers every event on the document unless narrowed by a kind prefix, a
+ref or document-only, and a user may hold several. Only users subscribe;
+claims need none. How a subscription matches is in
+[`docs/architecture.md`](docs/architecture.md#the-notification-feed); why it
+narrows this way is
+[ADR-0004](docs/adr/0004-subscriptions-narrow-on-the-document.md).
 _Avoid_: Follow, watch, interest
+
+**Broad subscription**:
+A subscription with no kind prefix, no ref and not document-only: every event
+on its document. Unsubscribing from a document removes only this one.
+_Avoid_: Plain subscription, document subscription
 
 **Kind prefix**:
 What narrows a subscription to some kinds: a kind, or the leading labels of
@@ -218,10 +226,10 @@ _Avoid_: Topic, filter
 
 **Ref**:
 Something inside the event's document that the event is about, such as a
-thread, a comment or a mention, named by a uuid. A ref names a thing inside
-the document the event is about, and any ref makes the event not
-document-level; context that is not a target goes in meta. A subscription
-narrowed to a ref uuid matches the events carrying it.
+thread, a comment or a mentioned user, named by a uuid. Any ref makes the
+event miss document-only subscriptions, so context that is not a target goes
+in meta. A subscription narrowed to a ref matches the events carrying its
+uuid.
 _Avoid_: Link (that is a NewsDoc link), attachment
 
 **Document-only**:
@@ -232,9 +240,10 @@ _Avoid_: Document-level subscription (every subscription is to a document)
 
 **Thread subscription**:
 A subscription narrowed to a comment thread's uuid as its ref, which the
-service makes itself for a thread's author and the users mentioned in it,
-so that they hear the replies. It expires some time after the person's
-latest post or mention in the thread and is never permanent.
+service makes itself for each author of a comment in the thread and each
+user mentioned in it, so that they hear the replies. It expires some time
+after the person's latest post or mention in the thread and is never
+permanent.
 _Avoid_: Participation, following a thread
 
 **Replay window**:
