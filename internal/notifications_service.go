@@ -587,9 +587,17 @@ func (s *NotificationsService) Ingest(
 			return nil, rpc.RequiredArgument(fmt.Sprintf("refs.%d.rel", i))
 		}
 
-		refUUID, err := parseUUID(fmt.Sprintf("refs.%d.uuid", i), r.GetUuid())
+		refArgument := fmt.Sprintf("refs.%d.uuid", i)
+
+		refUUID, err := parseUUID(refArgument, r.GetUuid())
 		if err != nil {
 			return nil, err
+		}
+
+		// The nil uuid is a ref to nothing, and a row carrying one
+		// could not be read back.
+		if refUUID == uuid.Nil {
+			return nil, rpc.InvalidArgument(refArgument, "a ref needs a uuid")
 		}
 
 		if r.GetUri() != "" {

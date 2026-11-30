@@ -547,6 +547,13 @@ func TestNotificationsIngest(t *testing.T) {
 				commentShaped(r)
 				r.Refs = []*userv1.Reference{{Rel: "thread", Uuid: "nope"}}
 			}},
+			{"refs.0.uuid", func(r *userv1.IngestRequest) {
+				commentShaped(r)
+				r.Refs = []*userv1.Reference{{
+					Rel:  "thread",
+					Uuid: "00000000-0000-0000-0000-000000000000",
+				}}
+			}},
 			{"refs.0.uri", func(r *userv1.IngestRequest) {
 				commentShaped(r)
 				r.Refs = []*userv1.Reference{{
@@ -1006,6 +1013,38 @@ func TestNotificationsNarrowSubscriptions(t *testing.T) {
 		test.Mustf(t, err, "unsubscribe the rest exactly")
 
 		test.Equalf(t, 0, len(listOwn(aliceCtx)), "no subscriptions left")
+	})
+
+	t.Run("nil ref uuid reads as unset", func(t *testing.T) {
+		const (
+			docNil  = "a8000000-0000-4000-8000-000000000005"
+			nilUUID = "00000000-0000-0000-0000-000000000000"
+		)
+
+		res, err := client.Subscribe(aliceCtx, connect.NewRequest(&userv1.SubscribeRequest{
+			Items: []*userv1.SubscriptionItem{
+				{DocumentUuid: docNil, RefUuid: nilUUID},
+			},
+		}))
+		test.Mustf(t, err, "subscribe with the nil ref uuid")
+
+		expectStrings(t, []string{docNil + "|||false"},
+			subscriptionTuples(res.Msg.Subscriptions),
+			"the nil ref uuid is stored as the broad subscription")
+
+		expectStrings(t, []string{docNil + "|||false"},
+			subscriptionTuples(listOwn(aliceCtx)),
+			"the subscription is listed back without a ref uuid")
+
+		_, err = client.Unsubscribe(aliceCtx, connect.NewRequest(&userv1.UnsubscribeRequest{
+			Items: []*userv1.SubscriptionSelector{
+				{DocumentUuid: docNil, RefUuid: nilUUID},
+			},
+		}))
+		test.Mustf(t, err, "unsubscribe with the nil ref uuid")
+
+		test.Equalf(t, 0, len(listOwn(aliceCtx)),
+			"the nil ref uuid selects the broad subscription")
 	})
 
 	t.Run("unsubscribe another user", func(t *testing.T) {

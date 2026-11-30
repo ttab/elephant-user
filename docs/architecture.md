@@ -909,7 +909,8 @@ key that already has it.
   the future; a negative `limit`; a malformed `before`; a missing `kind`, or one
   that is not reverse domain notation; a `recipient` that is not a user uri in
   one of those three forms, a `core://unit/` or a `core://org/` uri; a ref
-  without `rel`; a ref with a `uri` (`refs.N.uri`), which only the service
+  without `rel`; a ref with the nil uuid (`refs.N.uuid`), which refers to
+  nothing; a ref with a `uri` (`refs.N.uri`), which only the service
   sets; a negative `replay_window_seconds`.
 - `permission_denied`: a missing scope; another user's subscriptions without
   the document permission or `doc_admin`.

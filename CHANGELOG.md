@@ -67,7 +67,8 @@ Changes:
 - A `mention` ref carries the mentioned user's uri in the new `Reference.uri`
   field and, in `uuid`, the uuidv5 of that uri in the URL namespace, which a
   client can derive from any uri it knows. `Ingest` refuses a ref with a `uri`
-  as `invalid_argument` naming `refs.N.uri`.
+  as `invalid_argument` naming `refs.N.uri`, and a ref with the nil uuid
+  naming `refs.N.uuid`.
 - `Stream` replays the rows after the caller's server-held cursor for each of
   its keys, no older than `replay_window_seconds`, then sends live rows and a
   `Keepalive` when it has been quiet. It ends with `unauthenticated` when the
