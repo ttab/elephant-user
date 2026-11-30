@@ -521,14 +521,6 @@ SET expires_at = CASE
     END
 RETURNING subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at;
 
--- name: DeleteDocumentSubscriptions :execrows
-DELETE FROM notification_subscription
-WHERE subject = @subject
-      AND document_uuid = ANY(@document_uuids::uuid[])
-      AND kind_prefix = ''
-      AND ref_uuid = '00000000-0000-0000-0000-000000000000'
-      AND NOT doc_only;
-
 -- name: DeleteSubscription :execrows
 DELETE FROM notification_subscription
 WHERE subject = @subject

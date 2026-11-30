@@ -166,7 +166,8 @@ func TestNotificationsSubscriptions(t *testing.T) {
 	test.EqualDiff(t, []string{feedOther, feedUser}, subscribers,
 		"subscribers, sorted")
 
-	err = eu.Store.Unsubscribe(ctx, feedUser, []uuid.UUID{ttlDoc, uuid.New()})
+	err = eu.Store.Unsubscribe(ctx, feedUser,
+		[]uuid.UUID{ttlDoc, uuid.New()}, nil)
 	test.Mustf(t, err, "unsubscribe")
 
 	subscribers, err = eu.Store.ListDocumentSubscribers(ctx, ttlDoc, feedKind, nil)
@@ -512,7 +513,7 @@ func TestNotificationsSubscriptionTuples(t *testing.T) {
 	test.EqualDiff(t, []string{feedUser}, subscribers,
 		"subscribers with several matching tuples")
 
-	err = eu.Store.Unsubscribe(ctx, feedUser, []uuid.UUID{doc})
+	err = eu.Store.Unsubscribe(ctx, feedUser, []uuid.UUID{doc}, nil)
 	test.Mustf(t, err, "unsubscribe by document")
 
 	listed, err = eu.Store.ListSubscriptions(ctx, feedUser)
@@ -521,7 +522,7 @@ func TestNotificationsSubscriptionTuples(t *testing.T) {
 	test.EqualDiff(t, subs[1:], listed,
 		"tuples left after unsubscribe by document")
 
-	err = eu.Store.UnsubscribeKeys(ctx, feedUser, []internal.SubscriptionKey{
+	err = eu.Store.Unsubscribe(ctx, feedUser, nil, []internal.SubscriptionKey{
 		{DocumentUUID: doc, RefUUID: ref},
 		{DocumentUUID: doc, RefUUID: ref},
 		{DocumentUUID: doc, KindPrefix: "se.tt"},

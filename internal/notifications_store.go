@@ -496,37 +496,37 @@ func (s *PGStore) subscriptionExpiry(
 	}
 }
 
-// Unsubscribe removes the subject's broad subscriptions to the documents,
-// the ones that match every event on the document. Narrower subscriptions
-// to the documents stay; UnsubscribeKeys removes those. Documents the
-// subject is not subscribed to are ignored.
+// Unsubscribe removes, in one transaction, the subject's broad
+// subscriptions to the documents, the ones that match every event on a
+// document, and the subject's subscriptions with exactly the given keys.
+// Narrower subscriptions to the documents stay unless their keys are given.
+// Documents and keys the subject has no subscription for are ignored.
+//
+// The rows are deleted one at a time in key order, a document's broad
+// subscription first among its keys, which is the order upsertSubscriptions
+// locks them in, so an unsubscribe and a subscribe that overlap cannot
+// deadlock.
 func (s *PGStore) Unsubscribe(
-	ctx context.Context, subject string, documentUUIDs []uuid.UUID,
+	ctx context.Context, subject string,
+	documentUUIDs []uuid.UUID, keys []SubscriptionKey,
 ) error {
-	_, err := s.q.DeleteDocumentSubscriptions(ctx,
-		postgres.DeleteDocumentSubscriptionsParams{
-			Subject:       subject,
-			DocumentUuids: documentUUIDs,
-		})
-	if err != nil {
-		return fmt.Errorf("delete subscriptions: %w", err)
+	all := slices.Clone(keys)
+
+	for _, document := range documentUUIDs {
+		all = append(all, SubscriptionKey{DocumentUUID: document})
 	}
 
-	return nil
-}
+	slices.SortFunc(all, compareSubscriptionKeys)
+	all = slices.Compact(all)
 
-// UnsubscribeKeys removes the subject's subscriptions with exactly the
-// given keys. Keys the subject has no subscription for are ignored.
-func (s *PGStore) UnsubscribeKeys(
-	ctx context.Context, subject string, keys []SubscriptionKey,
-) error {
-	sorted := slices.SortedFunc(slices.Values(keys), compareSubscriptionKeys)
-	sorted = slices.Compact(sorted)
+	if len(all) == 0 {
+		return nil
+	}
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		for _, key := range sorted {
+		for _, key := range all {
 			_, err := q.DeleteSubscription(ctx, postgres.DeleteSubscriptionParams{
 				Subject:      subject,
 				DocumentUuid: key.DocumentUUID,

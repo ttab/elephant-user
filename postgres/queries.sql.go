@@ -99,28 +99,6 @@ func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) 
 	return column_1, err
 }
 
-const deleteDocumentSubscriptions = `-- name: DeleteDocumentSubscriptions :execrows
-DELETE FROM notification_subscription
-WHERE subject = $1
-      AND document_uuid = ANY($2::uuid[])
-      AND kind_prefix = ''
-      AND ref_uuid = '00000000-0000-0000-0000-000000000000'
-      AND NOT doc_only
-`
-
-type DeleteDocumentSubscriptionsParams struct {
-	Subject       string
-	DocumentUuids []uuid.UUID
-}
-
-func (q *Queries) DeleteDocumentSubscriptions(ctx context.Context, arg DeleteDocumentSubscriptionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteDocumentSubscriptions, arg.Subject, arg.DocumentUuids)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteExpiredSubscriptions = `-- name: DeleteExpiredSubscriptions :execrows
 DELETE FROM notification_subscription
 WHERE (subject, document_uuid, kind_prefix, ref_uuid, doc_only) IN (

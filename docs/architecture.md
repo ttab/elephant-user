@@ -372,8 +372,9 @@ it: permanent wins, else the later expiry, so a re-subscribe never shortens
 or ends a subscription; that is an unsubscribe. `Unsubscribe` with
 `document_uuids` removes the broad subscription on each document only, so a
 client that unsubscribes when it closes a document leaves its narrower ones
-in place; its `items` name tuples exactly and remove those
-(`UnsubscribeKeys`). Subscriptions only
+in place; its `items` name tuples exactly and remove those. Both go to the
+store's `Unsubscribe` together, which deletes them in one transaction in
+key order, the order a subscribe locks them in. Subscriptions only
 enter the resolution of document events: a row for a recipient or a mention
 lands under that key whatever its subscriptions, and claims need no
 subscription, since the reader already brings them. Only users subscribe;
@@ -894,7 +895,7 @@ items. `Unsubscribe` takes `document_uuids`, which removes each document's
 broad subscription, and `items`, `SubscriptionSelector`s naming the same
 four fields and validated like subscribe items, which remove exactly the
 tuples they name; one of the two is required, and with both the union is
-removed. `ListNotifications` takes `limit` 0 as 50 and caps it
+removed in one transaction. `ListNotifications` takes `limit` 0 as 50 and caps it
 at 200, and pages on `created` alone: the next page is the rows created
 strictly before the last row's `created`, so a page that ends inside a group
 of rows sharing one timestamp, one event under several of the caller's keys,

@@ -44,10 +44,8 @@ type NotificationsStore interface {
 		ctx context.Context, subject string, items []SubscriptionItem,
 	) ([]Subscription, error)
 	Unsubscribe(
-		ctx context.Context, subject string, documentUUIDs []uuid.UUID,
-	) error
-	UnsubscribeKeys(
-		ctx context.Context, subject string, keys []SubscriptionKey,
+		ctx context.Context, subject string,
+		documentUUIDs []uuid.UUID, keys []SubscriptionKey,
 	) error
 	ListSubscriptions(
 		ctx context.Context, subject string,
@@ -412,18 +410,9 @@ func (s *NotificationsService) Unsubscribe(
 		}
 	}
 
-	if len(broad) > 0 {
-		err = s.store.Unsubscribe(ctx, subject, broad)
-		if err != nil {
-			return nil, rpc.Internalf("unsubscribe: %w", err)
-		}
-	}
-
-	if len(keys) > 0 {
-		err = s.store.UnsubscribeKeys(ctx, subject, keys)
-		if err != nil {
-			return nil, rpc.Internalf("unsubscribe: %w", err)
-		}
+	err = s.store.Unsubscribe(ctx, subject, broad, keys)
+	if err != nil {
+		return nil, rpc.Internalf("unsubscribe: %w", err)
 	}
 
 	return connect.NewResponse(&userv1.UnsubscribeResponse{}), nil
