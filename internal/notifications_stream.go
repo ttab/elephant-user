@@ -128,7 +128,7 @@ func (s *NotificationsService) Stream(
 		floor:     time.Now().Add(-window),
 		positions: make(map[string]int64, len(keys)),
 		wakeups:   make(chan NotificationEvent, streamWakeupBuffer),
-		overflow:  make(chan struct{}, 1),
+		reread:    make(chan struct{}, 1),
 	}
 
 	return ns.run(ctx)
@@ -168,11 +168,11 @@ type notificationStream struct {
 	keepalive *time.Timer
 
 	wakeups chan NotificationEvent
-	// overflow is signalled, and overflowed set, when the stream has to
-	// re-read its keys: a wakeup did not fit in wakeups and was dropped,
-	// or the LISTEN connection reconnected.
-	overflow   chan struct{}
-	overflowed atomic.Bool
+	// reread is signalled, and rereadRequested set, when the stream has
+	// to re-read its keys: a wakeup did not fit in wakeups and was
+	// dropped, or the LISTEN connection reconnected.
+	reread          chan struct{}
+	rereadRequested atomic.Bool
 }
 
 func (ns *notificationStream) run(ctx context.Context) error {
@@ -217,15 +217,15 @@ func (ns *notificationStream) run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return streamEnded(ctx)
-		case <-ns.overflow:
-			err := ns.recoverOverflow(ctx)
+		case <-ns.reread:
+			err := ns.rereadKeys(ctx)
 			if err != nil {
 				return err
 			}
 		case e := <-ns.wakeups:
 			// A wakeup that arrives after a dropped one must not move
 			// the position past the dropped row before it is read.
-			err := ns.recoverOverflow(ctx)
+			err := ns.rereadKeys(ctx)
 			if err != nil {
 				return err
 			}
@@ -278,10 +278,10 @@ func (ns *notificationStream) listen(ctx context.Context) {
 // requestReread flags the stream to re-read all of its keys and wakes its
 // loop. Safe to call from any goroutine.
 func (ns *notificationStream) requestReread() {
-	ns.overflowed.Store(true)
+	ns.rereadRequested.Store(true)
 
 	select {
-	case ns.overflow <- struct{}{}:
+	case ns.reread <- struct{}{}:
 	default:
 	}
 }
@@ -372,12 +372,12 @@ func (ns *notificationStream) pushAfterPosition(
 	}
 }
 
-// recoverOverflow catches up after dropped wakeups or a LISTEN reconnect,
-// if there was one, with the replay's read from each key's position. The floor is the
+// rereadKeys catches up after dropped wakeups or a LISTEN reconnect, if
+// there was one, with the replay's read from each key's position. The floor is the
 // replay's too: without it a subject whose old rows the window excluded
 // would be sent all of them.
-func (ns *notificationStream) recoverOverflow(ctx context.Context) error {
-	if !ns.overflowed.Swap(false) {
+func (ns *notificationStream) rereadKeys(ctx context.Context) error {
+	if !ns.rereadRequested.Swap(false) {
 		return nil
 	}
 
