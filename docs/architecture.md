@@ -10,7 +10,7 @@ notification feed, and the RPC surface with the scopes that guard it. Start here
 | [`ops.md`](ops.md) | Dependencies, deployment shape, bootstrap order, failure modes and their signals. |
 | [`observability.md`](observability.md) | Every metric the service exports and what a change in it means. |
 | [`../CONTEXT.md`](../CONTEXT.md) | What the words mean: the service's own vocabulary. |
-| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did: the shared-row inbox (0001), comment access ([0002](adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](adr/0003-notification-feed-is-a-keyed-log.md)). |
+| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did: the shared-row inbox (0001), comment access ([0002](adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](adr/0003-notification-feed-is-a-keyed-log.md)), narrowed subscriptions ([0004](adr/0004-subscriptions-narrow-on-the-document.md)). |
 
 This document does not say what to do when something breaks (that is
 `ops.md`) or what a metric means (`observability.md`). It links to the code
