@@ -16,18 +16,19 @@ import (
 	"github.com/ttab/elephantine/pg"
 )
 
-// InsertNotifications is the fan-out: it writes the event as one feed row
-// under each of the keys, in one transaction, and returns the rows it
-// wrote. A key that already has a row for the event gets nothing, so a
-// repeated event is a no-op. The keys are resolved by the caller; see
-// ListDocumentSubscribers for the subscribers of a document.
+// InsertNotifications is the fan-out for a single event: it writes the
+// event as one feed row under each of the keys, in one transaction, and
+// returns the rows it wrote. A key that already has a row for the event gets
+// nothing, so a repeated event is a no-op. The keys are resolved by the
+// caller; see ListDocumentSubscribers for the subscribers of a document.
 func (s *PGStore) InsertNotifications(
 	ctx context.Context, event NotificationSourceEvent, keys []string,
 ) ([]Notification, error) {
 	var written []Notification
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
-		rows, err := insertNotifications(ctx, postgres.New(tx), event, keys)
+		rows, err := insertNotifications(ctx, postgres.New(tx),
+			[]addressedEvent{{Event: event, Keys: keys}})
 		if err != nil {
 			return err
 		}
@@ -64,85 +65,142 @@ func (s *PGStore) countNotifications(family NotificationFamily, n int) {
 	s.metrics.NotificationsWritten.WithLabelValues(label).Add(float64(n))
 }
 
-// insertNotifications writes the event under each key inside the caller's
-// transaction, see InsertNotifications.
+// addressedEvent is one event and the keys it is written under.
+type addressedEvent struct {
+	Event NotificationSourceEvent
+	Keys  []string
+}
+
+// insertNotifications writes the events of one write, each under its own
+// keys, inside the caller's transaction, and returns the rows it wrote. It
+// is the only function that takes the feed's sequence rows, and a write
+// makes one call with all of its events.
 //
 // Ids are per key and commit-ordered: each key's notification_sequence row
-// is upserted and row-locked until commit, the nextMessageID pattern. The
-// keys are locked in sorted order so that two writers with overlapping key
-// sets cannot deadlock, and all of them before the rows are stamped, so
-// created order follows id order within a key. The sequence rows must be
-// the last locks the transaction takes: a caller that locks rows of its own
-// does so before calling.
+// is upserted and row-locked until commit by NextNotificationID, the
+// nextMessageID pattern. The union of the events' keys is walked once in
+// sorted order, and under each key the events that address it take their
+// ids in the caller's order, so every sequence row is locked exactly once, in
+// sorted order, and two writers with overlapping key sets cannot deadlock
+// however their events divide the keys. Within a key, an earlier event in
+// the slice gets the lower id. created is stamped once, after every id is
+// taken, so it follows id order within a key. The sequence rows must
+// be the last locks the transaction takes: a caller that locks rows of its
+// own does so before calling.
 //
-// Keys that already have a row for the event are skipped before their
-// sequence row is taken, so a retry consumes no id. Two writers racing with
-// the same event both pass that check; the loser's insert is a no-op under
-// ON CONFLICT DO NOTHING and leaves a gap in the key's ids, which a reader
-// tailing on id > position never notices.
+// For each event, the keys that already have a row for it are dropped
+// before any sequence row is taken, so a retry consumes no id. Two writers
+// racing with the same event both pass that check; the loser's insert is a
+// no-op under ON CONFLICT DO NOTHING and leaves a gap in the key's ids,
+// which a reader tailing on id > position never notices.
 func insertNotifications(
-	ctx context.Context, q *postgres.Queries,
-	event NotificationSourceEvent, keys []string,
+	ctx context.Context, q *postgres.Queries, events []addressedEvent,
 ) ([]Notification, error) {
-	if len(keys) == 0 {
-		return nil, nil
+	type pending struct {
+		event addressedEvent
+		keys  []string
+		refs  []byte
+		meta  []byte
 	}
 
-	sorted := slices.Clone(keys)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
+	var (
+		todo  []pending
+		union []string
+	)
 
-	notified, err := q.ListNotifiedKeys(ctx, postgres.ListNotifiedKeysParams{
-		Keys:      sorted,
-		EventUuid: event.EventUUID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list keys already notified: %w", err)
-	}
+	for _, ev := range events {
+		keys := slices.Clone(ev.Keys)
+		slices.Sort(keys)
+		keys = slices.Compact(keys)
 
-	sorted = slices.DeleteFunc(sorted, func(key string) bool {
-		return slices.Contains(notified, key)
-	})
-
-	if len(sorted) == 0 {
-		return nil, nil
-	}
-
-	refs, meta, err := marshalNotificationData(event.Refs, event.Meta)
-	if err != nil {
-		return nil, err
-	}
-
-	ids := make([]int64, len(sorted))
-
-	for i, key := range sorted {
-		id, err := q.NextNotificationID(ctx, key)
-		if err != nil {
-			return nil, fmt.Errorf("advance notification sequence: %w", err)
+		if len(keys) == 0 {
+			continue
 		}
 
-		ids[i] = id
+		notified, err := q.ListNotifiedKeys(ctx, postgres.ListNotifiedKeysParams{
+			Keys:      keys,
+			EventUuid: ev.Event.EventUUID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list keys already notified: %w", err)
+		}
+
+		keys = slices.DeleteFunc(keys, func(key string) bool {
+			return slices.Contains(notified, key)
+		})
+
+		if len(keys) == 0 {
+			continue
+		}
+
+		refs, meta, err := marshalNotificationData(ev.Event.Refs, ev.Event.Meta)
+		if err != nil {
+			return nil, err
+		}
+
+		todo = append(todo, pending{
+			event: ev,
+			keys:  keys,
+			refs:  refs,
+			meta:  meta,
+		})
+
+		union = append(union, keys...)
 	}
 
+	slices.Sort(union)
+	union = slices.Compact(union)
+
+	// One row to write: the event at todo[event] under key with id.
+	type stamp struct {
+		event int
+		key   string
+		id    int64
+	}
+
+	var stamps []stamp
+
+	for _, key := range union {
+		for i, p := range todo {
+			_, addressed := slices.BinarySearch(p.keys, key)
+			if !addressed {
+				continue
+			}
+
+			id, err := q.NextNotificationID(ctx, key)
+			if err != nil {
+				return nil, fmt.Errorf("advance notification sequence: %w", err)
+			}
+
+			stamps = append(stamps, stamp{event: i, key: key, id: id})
+		}
+	}
+
+	// Taken once every sequence row is locked, so that created follows
+	// id order within a key.
 	created := time.Now()
 
 	var written []Notification
 
-	for i, key := range sorted {
+	for _, st := range stamps {
+		p := todo[st.event]
+		event := p.event.Event
+
 		n, err := q.InsertNotification(ctx, postgres.InsertNotificationParams{
-			Key:          key,
-			ID:           ids[i],
+			Key:          st.key,
+			ID:           st.id,
 			Kind:         event.Kind,
 			DocumentUuid: event.DocumentUUID,
 			DocumentType: event.DocumentType,
-			Refs:         refs,
+			Refs:         p.refs,
 			Actor:        event.Actor,
 			EventUuid:    event.EventUUID,
 			Created:      pg.Time(created),
-			Meta:         meta,
+			Meta:         p.meta,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("insert notification: %w", err)
+			return nil, fmt.Errorf("insert %s notification: %w",
+				event.Kind, err)
 		}
 
 		if n == 0 {
@@ -152,16 +210,16 @@ func insertNotifications(
 
 		err = pgNotify(ctx, q, NotifyChannelNotificationUpdate,
 			NotificationEvent{
-				Key: key,
-				ID:  ids[i],
+				Key: st.key,
+				ID:  st.id,
 			})
 		if err != nil {
 			return nil, fmt.Errorf("send notification: %w", err)
 		}
 
 		written = append(written, Notification{
-			Key:          key,
-			ID:           ids[i],
+			Key:          st.key,
+			ID:           st.id,
 			Kind:         event.Kind,
 			DocumentUUID: event.DocumentUUID,
 			DocumentType: event.DocumentType,
@@ -174,28 +232,6 @@ func insertNotifications(
 	}
 
 	return written, nil
-}
-
-// lockNotificationSequences upserts and row-locks the sequence rows of the
-// keys in sorted order without advancing them, for a writer that writes
-// several events with different key sets in one transaction: locking the
-// union up front keeps the sequence row locks in sorted order across the
-// events, which insertNotifications alone only does within one.
-func lockNotificationSequences(
-	ctx context.Context, q *postgres.Queries, keys []string,
-) error {
-	sorted := slices.Clone(keys)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
-
-	for _, key := range sorted {
-		err := q.LockNotificationSequence(ctx, key)
-		if err != nil {
-			return fmt.Errorf("lock notification sequence: %w", err)
-		}
-	}
-
-	return nil
 }
 
 // referenceUUIDForURI returns the uuid a ref to the entity at uri carries:

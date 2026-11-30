@@ -663,12 +663,11 @@ type commentChange struct {
 //
 // Every change's keys are resolved before any sequence row is locked, each
 // from the subscribers that match its own kind and refs (see
-// commentEventKeys). With more than one change, the sequence rows of all
-// their keys are then locked together in sorted order, before the first
-// event is written: the events address different key sets, and writing them
-// one by one would lock the second event's rows after the first's, out of
-// sorted order. Resolving all keys first also means a subscriber committed
-// while the write waits on a sequence row is addressed by none of them.
+// commentEventKeys), and the events go to insertNotifications in one call,
+// in the order of the changes. The events can address different key sets,
+// and the one call is what locks the sequence rows of all of them in sorted
+// order. Resolving all keys first also means a subscriber committed while
+// the write waits on a sequence row is addressed by none of them.
 //
 // The events carry the thread's document uuid but no document type, which
 // threads do not store. Their refs are the thread, the comment when there is
@@ -677,13 +676,10 @@ type commentChange struct {
 func writeCommentEvents(
 	ctx context.Context, q *postgres.Queries, changes ...commentChange,
 ) (int, error) {
-	events := make([]NotificationSourceEvent, len(changes))
-	keys := make([][]string, len(changes))
-
-	var allKeys []string
+	events := make([]addressedEvent, len(changes))
 
 	for i, change := range changes {
-		events[i] = NotificationSourceEvent{
+		event := NotificationSourceEvent{
 			Family:       NotificationFamilyComments,
 			Kind:         change.Kind,
 			DocumentUUID: change.DocumentUUID,
@@ -693,34 +689,23 @@ func writeCommentEvents(
 		}
 
 		subscribers, err := listDocumentSubscribers(ctx, q,
-			change.DocumentUUID, change.Kind, events[i].Refs)
+			change.DocumentUUID, change.Kind, event.Refs)
 		if err != nil {
 			return 0, err
 		}
 
-		keys[i] = commentEventKeys(subscribers, change)
-		allKeys = append(allKeys, keys[i]...)
-	}
-
-	if len(changes) > 1 {
-		err := lockNotificationSequences(ctx, q, allKeys)
-		if err != nil {
-			return 0, err
+		events[i] = addressedEvent{
+			Event: event,
+			Keys:  commentEventKeys(subscribers, change),
 		}
 	}
 
-	var written int
-
-	for i, event := range events {
-		rows, err := insertNotifications(ctx, q, event, keys[i])
-		if err != nil {
-			return 0, fmt.Errorf("write %s feed rows: %w", event.Kind, err)
-		}
-
-		written += len(rows)
+	rows, err := insertNotifications(ctx, q, events)
+	if err != nil {
+		return 0, fmt.Errorf("write comment feed rows: %w", err)
 	}
 
-	return written, nil
+	return len(rows), nil
 }
 
 // commentEventRefs returns the refs of a change's event: the thread, the

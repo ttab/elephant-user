@@ -207,15 +207,17 @@ delivered. Two mechanisms, same principle:
   alone, so ids never restart after old messages are deleted.
 - **Notification ids** are per key, from `notification_sequence`, the same
   upsert as `message_write_lock` (`insertNotifications`,
-  `internal/notifications_store.go`). One event addresses several keys, so
-  the fan-out takes their sequence rows in sorted key order, all of them
-  before it stamps `created`, and two fan-outs with overlapping keys cannot
-  deadlock. They are the last locks the transaction takes: a writer with rows
-  of its own locks those first. A retried event is skipped before its key's
-  row is taken; only two writers racing with the same event leave a gap,
-  which a tail on `id > position` never notices. The cleaner leaves the
-  sequence rows alone. `TestConcurrentNotificationFanOut` deadlocks without
-  the sort.
+  `internal/notifications_store.go`). One write's events address several
+  keys, so the fan-out takes all of them in one call and walks the union of
+  their keys once in sorted order, locking each sequence row once, all of
+  them before it stamps `created`, and two fan-outs with overlapping keys
+  cannot deadlock. They are the last locks the transaction takes: a writer
+  with rows of its own locks those first. A retried event is skipped before
+  its key's row is taken; only two writers racing with the same event leave
+  a gap, which a tail on `id > position` never notices. The cleaner leaves
+  the sequence rows alone. `TestConcurrentNotificationFanOut` deadlocks
+  without the sort, `TestConcurrentCommentReopenFanOut` with a call per
+  event.
 
 **The counter must be the last lock a transaction acquires.** It is shared by
 every eventlog writer, so a transaction holding it while it goes on to lock
@@ -385,14 +387,17 @@ comment writes, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
 
 **The write path.** `insertNotifications` is the feed's one writer, called by
 `Ingest` through `InsertNotifications` in a transaction of its own and by the
-comment store inside the comment's transaction. In that transaction it
-drops the keys that already have a row for the event, takes the remaining
-keys' sequence rows in sorted order, stamps `created` once, inserts one row
-per key with `ON CONFLICT DO NOTHING` on `(key, event_uuid)`, and queues
+comment store inside the comment's transaction, once per write with all of
+the write's events, each with its own keys. In that transaction it drops,
+per event, the keys that already have a row for that event, walks the union
+of the remaining keys in sorted order and takes an id from each key's
+sequence row for every event that addresses the key, in the caller's order,
+stamps `created` once, inserts one row per event and key with
+`ON CONFLICT DO NOTHING` on `(key, event_uuid)`, and queues
 `pg_notify('notification_update', {key, id})` per row. **The sequence rows
-are the last locks the transaction takes, in sorted key order**, so two
-writers with overlapping keys cannot deadlock and a writer's own data rows
-are locked before. **The row is always written: whether anyone is connected
+are the last locks the transaction takes, each locked once, in sorted key
+order**, so two writers with overlapping keys cannot deadlock and a writer's
+own data rows are locked before. **The row is always written: whether anyone is connected
 is never a branch**, since a write cannot know, and across pods could not
 know at all. A repeated `event_uuid` writes nothing new under a key that has
 it, which is what makes a retried `Ingest` safe. Rows written are counted in
@@ -459,7 +464,7 @@ taken last, in sorted key order, after the thread lock, as the eventlog rule
 requires; a comment log, if one is added, takes its counter there too.
 `TestConcurrentCommentThreadCreate` and `TestConcurrentCommentPosts` guard
 the comment and thread part of the order, `TestConcurrentNotificationFanOut`
-the sorted sequence rows.
+and `TestConcurrentCommentReopenFanOut` the sorted sequence rows.
 
 `mentioned` is derived in the store from the payload, the `uri` of every
 `rel: mention` link in the content blocks, deduplicated and sorted, and
@@ -491,11 +496,11 @@ rows commit with the comment or not at all, and counts them in
   follows thread state reads the reopen by its kind, as it would an explicit
   `ReopenThread`. The two events match different subscriptions, since kind
   and refs differ, so their key sets differ: both are resolved before any
-  sequence row is locked, and the union of their sequence rows is locked in
-  sorted order before the first is written (`lockNotificationSequences`),
-  so the sorted lock order holds across the two events and a subscription
-  committed while the post waits is in neither; under each key the
-  `created` row has the lower id. A repeated post, a repeated delete and a
+  sequence row is locked, and both go to the fan-out in one call, which
+  locks the union of their sequence rows in sorted order, so the sorted lock
+  order holds across the two events and a subscription committed while the
+  post waits is in neither; under each key the `created` row has the lower
+  id. A repeated post, a repeated delete and a
   resolve or reopen that changes nothing write no event.
 - **Keys** (`commentEventKeys`): the document's subscribers whose
   subscriptions match the event, plus each

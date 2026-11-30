@@ -1946,22 +1946,6 @@ func (q *Queries) ListSubscriptions(ctx context.Context, arg ListSubscriptionsPa
 	return items, nil
 }
 
-const lockNotificationSequence = `-- name: LockNotificationSequence :exec
-INSERT INTO notification_sequence(
-      key, last_id
-) VALUES (
-      $1, 0
-)
-ON CONFLICT(key)
-DO UPDATE SET
-  last_id = notification_sequence.last_id
-`
-
-func (q *Queries) LockNotificationSequence(ctx context.Context, key string) error {
-	_, err := q.db.Exec(ctx, lockNotificationSequence, key)
-	return err
-}
-
 const nextMessageID = `-- name: NextMessageID :one
 INSERT INTO message_write_lock(
       recipient, message_type, current_message_id

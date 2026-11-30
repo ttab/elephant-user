@@ -453,16 +453,6 @@ DO UPDATE SET
   last_id = notification_sequence.last_id + 1
 RETURNING last_id;
 
--- name: LockNotificationSequence :exec
-INSERT INTO notification_sequence(
-      key, last_id
-) VALUES (
-      @key, 0
-)
-ON CONFLICT(key)
-DO UPDATE SET
-  last_id = notification_sequence.last_id;
-
 -- name: GetNotificationLastID :one
 SELECT last_id
 FROM notification_sequence
