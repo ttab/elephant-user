@@ -26,6 +26,9 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
   `notification_subscription`. It touches no existing row. Run it before the
   deploy; no service window. A rollback drops the tables and every
   notification, subscription and cursor in them. (#104)
+- `schema/008_notification_key_created.sql` adds an index on `notification
+  (key, created DESC, id DESC)` for `ListNotifications`. Run it before or
+  after the deploy; no service window. A rollback drops the index.
 
 Changes:
 
@@ -66,8 +69,25 @@ Changes:
   [docs/observability.md](docs/observability.md#notification-feed). The first
   stage rollout of the stream should be watched from a browser; see
   [long-lived connections](docs/ops.md#long-lived-connections). (#107)
+- A stream no longer loses a row whose wakeup it missed, while its LISTEN
+  connection was reconnecting or in the moment it opened: the next wakeup on
+  the key sends it ahead of the new row, and a reconnect makes every open
+  stream re-read its keys. Delivery is at-least-once, and a client ignores a
+  row at or below the last id it has seen for the key.
+- A post that reopened a resolved thread could deadlock with another feed
+  write, failing one of the two as `internal`, when a subscription to the
+  document committed while the post was being written. Both feed events of
+  such a post now go to the same subscribers, and both writes succeed.
 - Dependency upgrades: elephant-api to v0.30.0, the release carrying the
   `NotificationsService` and dropping `WaitForComments`. (#106)
+- Dependency upgrades: Go to 1.27.4, elephant-api to v0.32.1 (no change to
+  the user protos), elephantine to v0.33.0, pgx to v5.13.0, connect to
+  v1.21.1 and the Prometheus client to v1.25.0. From elephantine: a token
+  bound to a key (a `cnf` claim) is refused, since this service does not
+  verify DPoP proofs; the `org` claim falls back to the nexus realm's
+  `orgs` membership when a token has no `org`, which is what the org feed
+  key reads; and the LISTEN subscriber's reconnect hook now runs after the
+  `LISTEN`s are in place.
 
 ## [v1.10.0] - 2026-11-16
 

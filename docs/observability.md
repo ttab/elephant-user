@@ -129,7 +129,8 @@ it.
   running; read it with `pg_job_lock_held{name="cleaner"}`.
 - `elephant_user_stream_notifications_sent_total{reason}`: rows sent on
   streams. `replay` is rows after the cursor when a stream opens, `live` rows
-  sent as they were written, re-reads after a dropped wakeup included. One
+  sent as they were written, re-reads after a dropped wakeup or a LISTEN
+  reconnect included. One
   row is counted once per stream it reaches, so live runs at about
   `notifications_written` times the open streams per key. `live` flat while
   rows are written and streams are open means the streams are not being woken:

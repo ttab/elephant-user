@@ -23,7 +23,7 @@ const (
 	// opened.
 	StreamPushReplay = "replay"
 	// StreamPushLive is a row sent as it was written, or re-read after a
-	// dropped wakeup.
+	// dropped wakeup or a LISTEN reconnect.
 	StreamPushLive = "live"
 )
 

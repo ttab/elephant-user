@@ -598,6 +598,13 @@ CREATE INDEX notification_created_idx ON public.notification USING btree (create
 
 
 --
+-- Name: notification_key_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX notification_key_created_idx ON public.notification USING btree (key, created DESC, id DESC);
+
+
+--
 -- Name: notification_subscription_document_idx; Type: INDEX; Schema: public; Owner: -
 --
 

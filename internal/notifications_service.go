@@ -56,6 +56,7 @@ type NotificationsStore interface {
 		ctx context.Context, key string, afterID int64,
 		notBefore time.Time, size int64,
 	) ([]Notification, error)
+	GetNotificationLastID(ctx context.Context, key string) (int64, error)
 	GetNotificationCursors(
 		ctx context.Context, subject string,
 	) (map[string]int64, error)

@@ -720,6 +720,141 @@ func TestConcurrentCommentPosts(t *testing.T) {
 	}
 }
 
+// TestConcurrentCommentReopenSubscribe verifies that a post reopening a
+// resolved thread resolves the document's subscribers once for both of its
+// feed events. A subscriber that commits between the two events must not be
+// added to the second one: the post would then lock that subscriber's
+// sequence row after the rows of the first event, out of sorted order, and
+// deadlock with a writer that holds it and waits for one of those. The
+// interleaving is forced: the post is held on the existing subscriber's
+// sequence row from outside while the new subscriber commits and a second
+// writer takes the new subscriber's row and queues behind the post.
+func TestConcurrentCommentReopenSubscribe(t *testing.T) {
+	eu := startElephantUser(t)
+	ctx := t.Context()
+
+	const (
+		sam     = "core://user/sam"
+		zed     = "core://user/zed"
+		starter = "core://user/starter"
+		poster  = "core://user/poster"
+	)
+
+	docUUID := uuid.New()
+	threadUUID := uuid.New()
+
+	payload := func(title string) []byte {
+		data, err := json.Marshal(&newsdoc.Document{
+			Uuid:  uuid.NewString(),
+			Type:  "core/comment",
+			Title: title,
+		})
+		test.Mustf(t, err, "marshal payload")
+
+		return data
+	}
+
+	subscribe := func(subject string) {
+		_, err := eu.Store.Subscribe(ctx, subject, []internal.SubscriptionItem{
+			{DocumentUUID: docUUID, Permanent: true},
+		})
+		test.Mustf(t, err, "subscribe %s", subject)
+	}
+
+	subscribe(zed)
+
+	_, _, err := eu.Store.CreateComment(ctx, internal.Comment{
+		UUID:       uuid.New(),
+		ThreadUUID: threadUUID,
+		Author:     starter,
+		Payload:    payload("Start"),
+	}, docUUID, "")
+	test.Mustf(t, err, "start the thread")
+
+	_, err = eu.Store.ResolveThread(ctx, threadUUID, starter)
+	test.Mustf(t, err, "resolve the thread")
+
+	// Hold zed's sequence row, which the post's first event locks.
+	tx, err := eu.DB.Begin(ctx)
+	test.Mustf(t, err, "begin the lock holder")
+
+	defer func() {
+		err := tx.Rollback(context.Background())
+		if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the lock holder: %v", err)
+		}
+	}()
+
+	_, err = tx.Exec(ctx,
+		"SELECT key FROM notification_sequence WHERE key = $1 FOR UPDATE", zed)
+	test.Mustf(t, err, "lock zed's sequence row")
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		_, _, err := eu.Store.CreateComment(ctx, internal.Comment{
+			UUID:       uuid.New(),
+			ThreadUUID: threadUUID,
+			Author:     poster,
+			Payload:    payload("Reopen"),
+		}, uuid.Nil, "")
+		if err != nil {
+			t.Errorf("reopening post: %v", err)
+		}
+	})
+
+	// Let the post read the subscribers and queue on zed's row.
+	time.Sleep(200 * time.Millisecond)
+
+	subscribe(sam)
+
+	wg.Go(func() {
+		_, err := eu.Store.InsertNotifications(ctx,
+			internal.NotificationSourceEvent{
+				Family:       internal.NotificationFamilyIngest,
+				Kind:         "se.ecms.local.test.updated",
+				DocumentUUID: docUUID,
+				DocumentType: "core/article",
+				Actor:        "core://application/producer",
+				EventUUID:    uuid.New(),
+			}, []string{sam, zed})
+		if err != nil {
+			t.Errorf("second writer: %v", err)
+		}
+	})
+
+	// Let the second writer take sam's row and queue on zed's.
+	time.Sleep(200 * time.Millisecond)
+
+	err = tx.Commit(ctx)
+	test.Mustf(t, err, "release zed's sequence row")
+
+	wg.Wait()
+
+	if t.Failed() {
+		return
+	}
+
+	samRows, err := eu.Store.ListNotificationsAfterID(
+		ctx, sam, 0, time.Time{}, 10)
+	test.Mustf(t, err, "list sam's rows")
+
+	test.Equalf(t, 1, len(samRows), "rows under sam, the second writer's only")
+
+	zedRows, err := eu.Store.ListNotificationsAfterID(
+		ctx, zed, 0, time.Time{}, 10)
+	test.Mustf(t, err, "list zed's rows")
+
+	kinds := make([]string, len(zedRows))
+	for i, r := range zedRows {
+		kinds[i] = r.Kind
+	}
+
+	test.Equalf(t, 5, len(zedRows),
+		"rows under zed: created, resolved, created, reopened, ingest (%v)",
+		kinds)
+}
+
 // TestConcurrentNotificationFanOut verifies that fan-outs to overlapping key
 // sets all succeed and leave every key with dense ids in commit order. Each
 // writer passes its keys in its own order; the fan-out locks them sorted, so

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -454,6 +455,22 @@ func listDocumentSubscribers(
 	slices.Sort(subjects)
 
 	return subjects, nil
+}
+
+// GetNotificationLastID returns the last id the key's sequence has handed
+// out, zero for a key that has never had a row. Rows deleted by the cleaner
+// keep their ids, and a row still being written is above it.
+func (s *PGStore) GetNotificationLastID(
+	ctx context.Context, key string,
+) (int64, error) {
+	lastID, err := s.q.GetNotificationLastID(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	} else if err != nil {
+		return 0, fmt.Errorf("get notification sequence: %w", err)
+	}
+
+	return lastID, nil
 }
 
 // GetNotificationCursors returns the subject's delivered position per key.

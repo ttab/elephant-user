@@ -453,6 +453,11 @@ DO UPDATE SET
   last_id = notification_sequence.last_id + 1
 RETURNING last_id;
 
+-- name: GetNotificationLastID :one
+SELECT last_id
+FROM notification_sequence
+WHERE key = @key;
+
 -- name: InsertNotification :execrows
 INSERT INTO notification (
       key, id, kind, document_uuid, document_type, refs, actor,

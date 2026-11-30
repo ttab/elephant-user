@@ -291,7 +291,7 @@ Everything is in Postgres and Postgres is authoritative for all of it.
 | `message_write_lock` | per-recipient id counters for `message` | never cleaned |
 | `notification` | the feed: one row per event and key (user, unit or org uri), unique `(key, event_uuid)` | ids per key from `notification_sequence`; retention `NOTIFICATION_RETENTION` (180 days) |
 | `notification_sequence` | per-key id counters for `notification` | never cleaned |
-| `notification_cursor` | a subject's delivered position per key | moves forward only; set to the newest id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
+| `notification_cursor` | a subject's delivered position per key | moves forward only; set to the key's last sequence id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
 | `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent | expired rows deleted by the cleaner |
 | `document_schema`, `config_generation`, `config_generation_schema`, `deprecation` | schema configuration | exactly one generation is active |
 | `job_lock` | the cleaner lock | rows are transient |
@@ -362,6 +362,12 @@ migration adds it with `IF NOT EXISTS` and can run again on top of it.
 `notification_subscription`. It touches no existing row and old code ignores
 what it adds: run it before the deploy, no service window. A rollback drops
 the four tables, and every notification, subscription and cursor with them.
+
+`schema/008_notification_key_created.sql` (v1.11.0) adds the index
+`notification_key_created_idx` on `notification (key, created DESC, id
+DESC)`, which serves `ListNotifications`. It changes no row and no code
+depends on it: run it before or after the deploy, no service window. A
+rollback drops the index.
 
 The `job_lock` table is elephantine's; `schema/vendor.json` declares that and
 `001_messages.sql` asserts it created the table by hand
@@ -621,8 +627,9 @@ producer's client holds `user_notify`.
 
 The streams on a replica are not being woken: its LISTEN connection is down
 or flapping, the same failure that pins long-polls at their timeout. Rows are
-written and listed; only the push is missing, and the next stream's replay
-sends what it missed.
+written and listed; only the push is missing. Each reconnect makes the open
+streams re-read their keys, so what was missed is sent once the connection is
+back.
 
 Signal: `elephant_user_stream_notifications_sent_total{reason="live"}` flat
 while `elephant_user_notifications_written_total` counts and streams are open;
@@ -740,11 +747,15 @@ unauthenticated and internal only.
 - **Another tab does not see a read-state change until it re-lists.**
   `inbox_state_update` is emitted but nothing delivers it to clients; the
   notification stream carries feed rows only.
-- **A notification missed live is not resent on the open stream.** A row
-  written while a replica's LISTEN connection is down, or in the moment
-  before a new stream's listener registers, is not pushed; the client sees it
-  in its next list, and the next stream's replay sends it unless a later row
-  under the same key moved the cursor past it.
+- **A row written as a stream starts can wait for the next one.** The
+  stream's fan-out listener registers on its own goroutine while the replay
+  reads the cursors. A row committed after the replay has read its key but
+  before the listener is in place, a window of microseconds, gets no wakeup
+  on that stream. It is not lost: the next wakeup on the key reads forward
+  and sends it, and a reconnect replays it. Closing the window needs a
+  synchronous registration call on elephantine's fan-out, whose `Listen`
+  registers and then blocks, so that the stream can register before the
+  replay. Not done yet.
 - **Thread participants get nothing.** A comment write reaches the
   document's subscribers and the users it newly mentions; a thread's creator
   and earlier authors get a row only if they are subscribed to the document.
