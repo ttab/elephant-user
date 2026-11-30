@@ -26,6 +26,9 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
   `notification_subscription`. It touches no existing row. Run it before the
   deploy; no service window. A rollback drops the tables and every
   notification, subscription and cursor in them. (#104)
+- `schema/008_notification_key_created.sql` adds an index on `notification
+  (key, created DESC, id DESC)` for `ListNotifications`. Run it before or
+  after the deploy; no service window. A rollback drops the index.
 
 Changes:
 

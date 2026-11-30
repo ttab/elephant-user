@@ -363,6 +363,12 @@ migration adds it with `IF NOT EXISTS` and can run again on top of it.
 what it adds: run it before the deploy, no service window. A rollback drops
 the four tables, and every notification, subscription and cursor with them.
 
+`schema/008_notification_key_created.sql` (v1.11.0) adds the index
+`notification_key_created_idx` on `notification (key, created DESC, id
+DESC)`, which serves `ListNotifications`. It changes no row and no code
+depends on it: run it before or after the deploy, no service window. A
+rollback drops the index.
+
 The `job_lock` table is elephantine's; `schema/vendor.json` declares that and
 `001_messages.sql` asserts it created the table by hand
 (`-- covers:`). `go test ./schema/` fails when elephantine ships a migration
