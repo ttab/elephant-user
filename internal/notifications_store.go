@@ -197,6 +197,13 @@ func lockNotificationSequences(
 	return nil
 }
 
+// referenceUUIDForURI returns the uuid a ref to the entity at uri carries:
+// the uuidv5 of the uri in the URL namespace, the fleet's convention for
+// giving a uri a uuid, so that a client can derive it from any uri it knows.
+func referenceUUIDForURI(uri string) uuid.UUID {
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(uri))
+}
+
 // marshalNotificationData encodes refs as a JSON array and meta as a JSON
 // object, empty rather than null when there is nothing to say.
 func marshalNotificationData(
@@ -298,6 +305,13 @@ func notificationFromRow(r postgres.Notification) (Notification, error) {
 	if err != nil {
 		return n, fmt.Errorf("unmarshal refs of notification %s/%d: %w",
 			r.Key, r.ID, err)
+	}
+
+	for i, ref := range n.Refs {
+		if ref.UUID == uuid.Nil {
+			return n, fmt.Errorf("ref %d of notification %s/%d has no uuid",
+				i, r.Key, r.ID)
+		}
 	}
 
 	err = json.Unmarshal(r.Meta, &n.Meta)
@@ -540,22 +554,15 @@ func listDocumentSubscribers(
 	return subjects, nil
 }
 
-// refUUIDs returns the uuids of the refs, which a subscription's ref uuid
-// is matched against. Never nil, so that an event without refs is an
-// empty array to the query rather than a NULL one.
-//
-// A mention ref carries the mentioned user's uri rather than a uuid, and
-// is skipped here; the skip goes away when references carry a parsed uuid.
+// refUUIDs returns the uuids of the refs, every one of them, which a
+// subscription's ref uuid is matched against and whose count decides
+// whether the event is document-level. Never nil, so that an event without
+// refs is an empty array to the query rather than a NULL one.
 func refUUIDs(refs []NotificationReference) []uuid.UUID {
 	ids := make([]uuid.UUID, 0, len(refs))
 
 	for _, ref := range refs {
-		id, err := uuid.Parse(ref.UUID)
-		if err != nil {
-			continue
-		}
-
-		ids = append(ids, id)
+		ids = append(ids, ref.UUID)
 	}
 
 	return ids

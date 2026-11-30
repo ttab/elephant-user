@@ -54,12 +54,14 @@ type Notification struct {
 
 // NotificationReference is something else an event refers to, such as a
 // thread, a comment or an assignment. UUID is the referenced entity's uuid,
-// except for a mention, where it is the mentioned user's uri: the field is
-// a string on the wire, and a reader finds its own uri there.
+// and every ref has one. URI is set when the ref points at a person, today
+// a mentioned user: then UUID is derived from it with referenceUUIDForURI,
+// and a reader recognises a mention of itself by its own uri.
 type NotificationReference struct {
-	Rel  string `json:"rel"`
-	UUID string `json:"uuid"`
-	Type string `json:"type,omitempty"`
+	Rel  string    `json:"rel"`
+	UUID uuid.UUID `json:"uuid"`
+	Type string    `json:"type,omitempty"`
+	URI  string    `json:"uri,omitempty"`
 }
 
 // NotificationSourceEvent is the event a producer hands to the fan-out,

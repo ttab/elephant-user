@@ -61,6 +61,10 @@ Changes:
   to each matching subscriber once. Subscribing again never shortens a
   subscription or makes a permanent one expire. The match rule is under
   [The notification feed](docs/architecture.md#the-notification-feed).
+- A `mention` ref carries the mentioned user's uri in the new `Reference.uri`
+  field and, in `uuid`, the uuidv5 of that uri in the URL namespace, which a
+  client can derive from any uri it knows. `Ingest` refuses a ref with a `uri`
+  as `invalid_argument` naming `refs.N.uri`.
 - New flags `--subscription-ttl` (`SUBSCRIPTION_TTL`, default `24h`), the
   lifetime of a notification subscription that gives none of its own, and
   `--notification-retention` (`NOTIFICATION_RETENTION`, default `4320h`, 180

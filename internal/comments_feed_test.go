@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephantine/test"
@@ -84,7 +85,9 @@ func (w *feedWatcher) expectOne(t *testing.T, msg string) *userv1.Notification {
 const feedDoc = "a7000000-0000-4000-8000-000000000001"
 
 // expectCommentRow checks a comment feed row: its key, kind, actor and
-// refs, given as "rel=uuid" in order, and that it is about feedDoc.
+// refs, given as "rel=uuid" in order, and that it is about feedDoc. A
+// mention ref is given as "mention=uri", and its uuid must be the uuidv5
+// of the uri in the URL namespace; no other ref carries a uri.
 func expectCommentRow(
 	t *testing.T, n *userv1.Notification,
 	key string, kind string, actor string, refs ...string,
@@ -100,7 +103,19 @@ func expectCommentRow(
 
 	got := make([]string, len(n.Refs))
 	for i, r := range n.Refs {
-		got[i] = r.Rel + "=" + r.Uuid
+		if r.Rel != "mention" {
+			test.Equalf(t, "", r.Uri, "no uri on a %s ref", r.Rel)
+
+			got[i] = r.Rel + "=" + r.Uuid
+
+			continue
+		}
+
+		test.Equalf(t,
+			uuid.NewSHA1(uuid.NameSpaceURL, []byte(r.Uri)).String(), r.Uuid,
+			"mention ref uuid derived from its uri")
+
+		got[i] = r.Rel + "=" + r.Uri
 	}
 
 	expectStrings(t, refs, got, "row refs")

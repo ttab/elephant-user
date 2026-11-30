@@ -546,6 +546,14 @@ func TestNotificationsIngest(t *testing.T) {
 				commentShaped(r)
 				r.Refs = []*userv1.Reference{{Rel: "thread", Uuid: "nope"}}
 			}},
+			{"refs.0.uri", func(r *userv1.IngestRequest) {
+				commentShaped(r)
+				r.Refs = []*userv1.Reference{{
+					Rel:  "mention",
+					Uuid: threadRef,
+					Uri:  "core://user/anna",
+				}}
+			}},
 			{"refs.0.rel", func(r *userv1.IngestRequest) {
 				commentShaped(r)
 				r.Refs = []*userv1.Reference{{Uuid: threadRef}}

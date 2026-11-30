@@ -498,9 +498,13 @@ rows commit with the comment or not at all, and counts them in
 - **The event.** `document_uuid` is the thread's document. `document_type`
   is empty: threads do not store their document's type and `CreateComment`
   does not carry it. The actor is the caller's subject. A `mention` ref
-  carries the user uri in `uuid`, which is a string on the wire, so a reader
-  finds its own uri there; the refs name only the users the write mentions
-  newly. No meta.
+  carries the user's uri in `uri`, so a reader finds its own uri there, and
+  in `uuid` the uuidv5 of that uri in the URL namespace
+  (`uuid.NewSHA1(uuid.NameSpaceURL, []byte(uri))`, `referenceUUIDForURI`),
+  which a client can derive from any uri it knows; the refs name only the
+  users the write mentions newly. As a side effect, a subscription whose
+  `ref_uuid` is a user's uuidv5 matches that user's mention events on the
+  document; this is harmless and not a supported feature. No meta.
 
 The handlers (`internal/comments_service.go`) check access before they
 touch the store: the document a thread is on decides who may read and write
@@ -843,7 +847,8 @@ key that already has it.
   the future; a negative `limit`; a malformed `before`; a missing `kind`, or one
   that is not reverse domain notation; a `recipient` that is not a user uri in
   one of those three forms, a `core://unit/` or a `core://org/` uri; a ref
-  without `rel`; a negative `replay_window_seconds`.
+  without `rel`; a ref with a `uri` (`refs.N.uri`), which only the service
+  sets; a negative `replay_window_seconds`.
 - `permission_denied`: a missing scope; another user's subscriptions without
   the document permission or `doc_admin`.
 - `not_found`: a document the repository does not know, for another user's

@@ -377,6 +377,11 @@ A rollback first deletes every narrowed subscription, since the old primary
 key cannot hold two rows for one subject and document, then restores the
 key and drops the columns.
 
+A local development database written by a pre-release build of the feed may
+hold mention refs with the user uri in `uuid`, which the service refuses to
+read; recreate it (`mage sql:dropDB && mage sql:db && mage sql:migrate`)
+rather than expect the service to read them.
+
 The `job_lock` table is elephantine's; `schema/vendor.json` declares that and
 `001_messages.sql` asserts it created the table by hand
 (`-- covers:`). `go test ./schema/` fails when elephantine ships a migration

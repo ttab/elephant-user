@@ -603,7 +603,9 @@ type commentChange struct {
 // while the write waits on a sequence row is addressed by none of them.
 //
 // The events carry the thread's document uuid but no document type, which
-// threads do not store.
+// threads do not store. Their refs are the thread, the comment when there is
+// one, and a mention per newly mentioned user, carrying the user's uri and
+// the uuid derived from it.
 func writeCommentEvents(
 	ctx context.Context, q *postgres.Queries, changes ...commentChange,
 ) (int, error) {
@@ -658,20 +660,21 @@ func writeCommentEvents(
 func commentEventRefs(change commentChange) []NotificationReference {
 	refs := []NotificationReference{{
 		Rel:  CommentRefThread,
-		UUID: change.ThreadUUID.String(),
+		UUID: change.ThreadUUID,
 	}}
 
 	if change.CommentUUID != uuid.Nil {
 		refs = append(refs, NotificationReference{
 			Rel:  CommentRefComment,
-			UUID: change.CommentUUID.String(),
+			UUID: change.CommentUUID,
 		})
 	}
 
 	for _, subject := range mentionedUsers(change.Mentioned) {
 		refs = append(refs, NotificationReference{
 			Rel:  CommentRefMention,
-			UUID: subject,
+			UUID: referenceUUIDForURI(subject),
+			URI:  subject,
 		})
 	}
 

@@ -425,8 +425,9 @@ func notificationToRPC(n Notification) *userv1.Notification {
 	for i, r := range n.Refs {
 		refs[i] = &userv1.Reference{
 			Rel:  r.Rel,
-			Uuid: r.UUID,
+			Uuid: r.UUID.String(),
 			Type: r.Type,
+			Uri:  r.URI,
 		}
 	}
 
@@ -497,9 +498,14 @@ func (s *NotificationsService) Ingest(
 			return nil, err
 		}
 
+		if r.GetUri() != "" {
+			return nil, rpc.InvalidArgument(fmt.Sprintf("refs.%d.uri", i),
+				"only the service sets a uri on a ref")
+		}
+
 		refs[i] = NotificationReference{
 			Rel:  r.GetRel(),
-			UUID: refUUID.String(),
+			UUID: refUUID,
 			Type: r.GetType(),
 		}
 	}

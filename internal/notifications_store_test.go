@@ -272,7 +272,8 @@ func TestNotificationsReads(t *testing.T) {
 
 	first := feedEvent()
 	first.Refs = []internal.NotificationReference{
-		{Rel: "thread", UUID: uuid.NewString(), Type: "core/comment-thread"},
+		{Rel: "thread", UUID: uuid.New(), Type: "core/comment-thread"},
+		{Rel: "mention", UUID: uuid.New(), URI: "core://user/anna"},
 	}
 	first.Meta = map[string]string{"headline": "First"}
 
@@ -504,7 +505,7 @@ func TestNotificationsSubscriptionTuples(t *testing.T) {
 	// the subject is one key all the same.
 	subscribers, err := eu.Store.ListDocumentSubscribers(ctx, doc,
 		"se.tt.wires.created", []internal.NotificationReference{
-			{Rel: "thread", UUID: ref.String()},
+			{Rel: "thread", UUID: ref},
 		})
 	test.Mustf(t, err, "list subscribers")
 
@@ -578,10 +579,10 @@ func TestNotificationsSubscriptionMatch(t *testing.T) {
 	})
 
 	withRef := []internal.NotificationReference{
-		{Rel: "thread", UUID: ref.String()},
+		{Rel: "thread", UUID: ref},
 	}
 	withOther := []internal.NotificationReference{
-		{Rel: "thread", UUID: uuid.NewString()},
+		{Rel: "thread", UUID: uuid.New()},
 	}
 
 	cases := []struct {
