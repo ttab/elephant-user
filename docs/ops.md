@@ -291,7 +291,7 @@ Everything is in Postgres and Postgres is authoritative for all of it.
 | `message_write_lock` | per-recipient id counters for `message` | never cleaned |
 | `notification` | the feed: one row per event and key (user, unit or org uri), unique `(key, event_uuid)` | ids per key from `notification_sequence`; retention `NOTIFICATION_RETENTION` (180 days) |
 | `notification_sequence` | per-key id counters for `notification` | never cleaned |
-| `notification_cursor` | a subject's delivered position per key | moves forward only; set to the newest id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
+| `notification_cursor` | a subject's delivered position per key | moves forward only; set to the key's last sequence id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
 | `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent | expired rows deleted by the cleaner |
 | `document_schema`, `config_generation`, `config_generation_schema`, `deprecation` | schema configuration | exactly one generation is active |
 | `job_lock` | the cleaner lock | rows are transient |

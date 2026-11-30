@@ -660,3 +660,35 @@ func TestNotificationsStreamOverflow(t *testing.T) {
 		testutil.ToFloat64(eu.Metrics.StreamWakeupsDropped),
 		"wakeups dropped")
 }
+
+// TestNotificationsStreamJoinAtSequence checks that a unit key joins at the
+// highest id under it even when that row's created time is older than a
+// lower id's, as clock skew between writing pods leaves it, so that the
+// join replays nothing.
+func TestNotificationsStreamJoinAtSequence(t *testing.T) {
+	eu := startElephantUser(t,
+		internal.WithStreamKeepalive(100*time.Millisecond))
+	ctx := t.Context()
+
+	const (
+		ivan = "core://user/ivan"
+		team = "core://unit/team"
+	)
+
+	ivanCtx := bearerContext(ctx, eu.AccessToken(t,
+		notificationClaims("ivan", "user", "", team)))
+
+	lower := insertRow(t, eu, team, streamEvent(60))
+	higher := insertRow(t, eu, team, streamEvent(61))
+	ageRow(t, eu, streamEvent(61), time.Minute)
+
+	test.Equalf(t, lower.ID+1, higher.ID, "consecutive ids")
+
+	stream := openStream(ivanCtx, t, eu, &userv1.StreamRequest{})
+	stream.waitForKeepalive(t)
+	stream.quiet(t)
+
+	cursors, err := eu.Store.GetNotificationCursors(ctx, ivan)
+	test.Mustf(t, err, "read ivan's cursors")
+	test.Equalf(t, higher.ID, cursors[team], "unit cursor joined at the highest id")
+}

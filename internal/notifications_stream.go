@@ -290,7 +290,8 @@ func (ns *notificationStream) requestReread() {
 // key, the rows after the subject's cursor and inside the replay window.
 // The subject's own key without a cursor starts from the oldest row inside
 // the window. A unit or org key without a cursor starts at now: its cursor
-// is set to the newest id under the key and nothing is pushed for it.
+// is set to the last id the key's sequence handed out and nothing is
+// pushed for it.
 // Cursors for keys the token no longer carries are ignored.
 func (ns *notificationStream) replay(ctx context.Context) error {
 	store := ns.service.store
@@ -324,22 +325,15 @@ func (ns *notificationStream) replay(ctx context.Context) error {
 }
 
 // joinAtNow sets the cursor of a key the subject has never read to the
-// newest id under it, zero for a key without rows, so that the key's
-// history is not replayed. Ids within a key follow created order, so the
-// newest row is the one with the highest id.
+// last id the key's sequence has handed out, zero for a key that has never
+// had a row, so that the key's history is not replayed. A row still being
+// written is above that id and arrives with its wakeup.
 func (ns *notificationStream) joinAtNow(ctx context.Context, key string) error {
 	store := ns.service.store
 
-	newest, err := store.ListNotificationsBefore(
-		ctx, []string{key}, notificationsNewest, "", 0, 1)
+	position, err := store.GetNotificationLastID(ctx, key)
 	if err != nil {
-		return ns.failure(ctx, "read the newest notification", err)
-	}
-
-	var position int64
-
-	if len(newest) > 0 {
-		position = newest[0].ID
+		return ns.failure(ctx, "read the notification sequence", err)
 	}
 
 	err = store.BumpNotificationCursor(ctx, ns.subject, key, position)

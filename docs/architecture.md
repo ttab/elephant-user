@@ -518,8 +518,9 @@ keys in sorted order, and within a key in id order:
   behalf before its first stream are delivered. Retention is far longer than
   the window, so the window is the bound.
 - A unit or org key without a cursor joins at now: its cursor is set to the
-  newest id under the key, 0 for a key without rows, and nothing is sent, so
-  joining a unit does not replay its history.
+  key's `notification_sequence.last_id`, 0 for a key that never had a row,
+  and nothing is sent, so joining a unit does not replay its history. A row
+  still being written is above that id and arrives with its wakeup.
 
 The window is `replay_window_seconds`, 0 meaning `STREAM_REPLAY_DEFAULT`
 (24 h) and anything above `STREAM_REPLAY_MAX` (7 days) the maximum; a negative

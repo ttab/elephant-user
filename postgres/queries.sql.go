@@ -798,6 +798,19 @@ func (q *Queries) GetNotificationCursors(ctx context.Context, subject string) ([
 	return items, nil
 }
 
+const getNotificationLastID = `-- name: GetNotificationLastID :one
+SELECT last_id
+FROM notification_sequence
+WHERE key = $1
+`
+
+func (q *Queries) GetNotificationLastID(ctx context.Context, key string) (int64, error) {
+	row := q.db.QueryRow(ctx, getNotificationLastID, key)
+	var last_id int64
+	err := row.Scan(&last_id)
+	return last_id, err
+}
+
 const getProperties = `-- name: GetProperties :many
 SELECT owner, application, key, value, created, updated
 FROM property
