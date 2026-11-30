@@ -80,6 +80,14 @@ Changes:
   such a post now go to the same subscribers, and both writes succeed.
 - Dependency upgrades: elephant-api to v0.30.0, the release carrying the
   `NotificationsService` and dropping `WaitForComments`. (#106)
+- Dependency upgrades: Go to 1.27.4, elephant-api to v0.32.1 (no change to
+  the user protos), elephantine to v0.33.0, pgx to v5.13.0, connect to
+  v1.21.1 and the Prometheus client to v1.25.0. From elephantine: a token
+  bound to a key (a `cnf` claim) is refused, since this service does not
+  verify DPoP proofs; the `org` claim falls back to the nexus realm's
+  `orgs` membership when a token has no `org`, which is what the org feed
+  key reads; and the LISTEN subscriber's reconnect hook now runs after the
+  `LISTEN`s are in place.
 
 ## [v1.10.0] - 2026-11-16
 
