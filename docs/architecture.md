@@ -535,10 +535,10 @@ permanent or longer subscription to the same tuple is never shortened, and
 the service never makes one permanent. The upserts run
 in the write's transaction after the thread row and before the keys are
 resolved, so the author's own subscription exists at resolution and the
-actor is removed from the keys as before. The cleaner sweeps expired
-subscriptions in its own order, so it can deadlock with a post refreshing
-the same rows; Postgres aborts one side, and the post fails once with
-`internal` and succeeds on retry.
+actor is removed from the keys as before. The cleaner's sweep skips a
+subscription row a write is refreshing and gets it next round; it never
+waits on a comment write, so the two cannot deadlock (see
+[Retention cleaner](#retention-cleaner)).
 
 What follows from that:
 
@@ -669,10 +669,12 @@ the lock is acquired**, then a ticker fires every `CLEANUP_INTERVAL` (default
 `notification_subscription` rows and `notification` rows older than
 `NOTIFICATION_RETENTION` (180 days). The two feed steps delete 1000 rows a
 statement until a statement deletes fewer, so a backlog never holds one long
-transaction. The subscription delete repeats its expiry test outside the
-subquery that picks the batch, because Postgres re-checks only the outer
-conditions on a row that changed while the delete waited for its lock: a
-subscription refreshed by a comment write in that moment is kept. Sweeping on acquisition is what
+transaction. The subscription delete picks its batch with `FOR UPDATE SKIP
+LOCKED`, so it never waits on a row a writer is refreshing: it skips the row,
+and the next sweep deletes it if it is still expired then. It repeats its
+expiry test outside the subquery that picks the batch all the same, since
+Postgres re-checks only the outer conditions on a row that changed under the
+delete. Sweeping on acquisition is what
 makes the interval a ceiling rather than a minimum: a lock that changes hands
 on every deploy would otherwise restart the countdown each time and never
 reach a tick. A failed sweep is logged and left for the next tick without

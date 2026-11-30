@@ -641,11 +641,11 @@ func TestNotificationsSubscriptionMatch(t *testing.T) {
 }
 
 // TestNotificationsSubscriptionSweepRefresh verifies that the expiry sweep
-// leaves a subscription that was refreshed while the sweep waited on its
-// row. The refresh holds the row in an open transaction, the sweep selects
-// the row as expired and blocks on it, and the refresh commits: the sweep
-// must then see the new expiry and keep the row. An expired subscription
-// nobody refreshes is deleted by the same sweep.
+// never waits on a subscription a writer is refreshing and leaves it. The
+// refresh holds the row in an open transaction, and the sweep must skip the
+// locked row and return before the refresh commits; the refreshed row then
+// survives with its new expiry. An expired subscription nobody refreshes is
+// deleted by the same sweep.
 func TestNotificationsSubscriptionSweepRefresh(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
@@ -683,9 +683,12 @@ func TestNotificationsSubscriptionSweepRefresh(t *testing.T) {
 	var (
 		wg      sync.WaitGroup
 		deleted int64
+		done    = make(chan struct{})
 	)
 
 	wg.Go(func() {
+		defer close(done)
+
 		n, err := postgres.New(eu.DB).DeleteExpiredSubscriptions(ctx,
 			postgres.DeleteExpiredSubscriptionsParams{
 				Now:   pg.Time(time.Now()),
@@ -698,8 +701,13 @@ func TestNotificationsSubscriptionSweepRefresh(t *testing.T) {
 		deleted = n
 	})
 
-	// Let the sweep select the row and block on it.
-	time.Sleep(200 * time.Millisecond)
+	// The sweep skips the locked row rather than waiting for the
+	// refresh to commit.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the sweep waited on the row being refreshed")
+	}
 
 	err = tx.Commit(ctx)
 	test.Mustf(t, err, "commit the refresh")

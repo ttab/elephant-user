@@ -575,6 +575,7 @@ WHERE (subject, document_uuid, kind_prefix, ref_uuid, doc_only) IN (
       FROM notification_subscription AS s
       WHERE s.expires_at <= @now
       LIMIT sqlc.arg('limit')::bigint
+      FOR UPDATE SKIP LOCKED
 )
       AND expires_at <= @now;
 

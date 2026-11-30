@@ -256,9 +256,9 @@ until something else removes them.
 A post subscribes its author and the users it mentions to the thread for
 `THREAD_SUBSCRIPTION_TTL` (`--thread-subscription-ttl`, 14 days), refreshed
 on every later post or mention; an edit does the same for the newly
-mentioned. A post can deadlock with the cleaner sweeping the same expired
-rows; Postgres aborts one side, and the post fails once with `internal` and
-succeeds on retry.
+mentioned. The cleaner skips a subscription row a post is refreshing and
+gets it on its next sweep; the cleaner never waits on a post, so the two
+cannot deadlock.
 
 ### 6. An ingested event, and the stream that delivers it
 
