@@ -62,7 +62,8 @@ ever undone, and a mute as the only way to decline.
 
 Declining a thread for good needs a mute: the same tuple with the opposite
 sign, applied after the keys are resolved. It is not built. An unsubscribe
-from a thread holds only until the person posts or is mentioned there again.
+from a thread holds only until they next post, edit a comment or are
+mentioned there.
 A mute needs a precedence decision first: either a mute always wins, or the
 most specific rule wins, so that a mute on the document can be overridden by a
 subscription to one thread in it.

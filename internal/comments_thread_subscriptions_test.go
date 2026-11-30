@@ -16,8 +16,9 @@ import (
 // writes make: a post subscribes its author and the users it mentions to
 // the thread, so they hear the replies without a subscription to the
 // document, a later post refreshes the expiry, a post after an explicit
-// unsubscribe subscribes again, and a delete, a resolve or a reopen
-// subscribes nobody.
+// unsubscribe subscribes again, a retried post subscribes and refreshes
+// nobody, an edit subscribes its author again, and a delete, a resolve or a
+// reopen subscribes nobody.
 func TestCommentsThreadSubscriptions(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
@@ -31,6 +32,7 @@ func TestCommentsThreadSubscriptions(t *testing.T) {
 		comment3 = "c9000000-0000-4000-8000-000000000003"
 		comment4 = "c9000000-0000-4000-8000-000000000004"
 		comment5 = "c9000000-0000-4000-8000-000000000005"
+		comment6 = "c9000000-0000-4000-8000-000000000006"
 
 		alice = "core://user/alice"
 		anna  = "core://user/anna"
@@ -163,6 +165,68 @@ func TestCommentsThreadSubscriptions(t *testing.T) {
 		aliceFeed.expectOne(t, "alice hears anna's post")
 		bobFeed.expectOne(t, "bob hears anna's post")
 		annaFeed.expectNone(t, "the actor's own post")
+	})
+
+	unsubscribe := func(c context.Context, name string) {
+		t.Helper()
+
+		_, err := eu.Notifications.Unsubscribe(c,
+			connect.NewRequest(&userv1.UnsubscribeRequest{
+				Items: []*userv1.SubscriptionSelector{
+					{DocumentUuid: doc, RefUuid: thread},
+				},
+			}))
+		test.Mustf(t, err, "unsubscribe %s from the thread", name)
+
+		test.Equalf(t, 0, len(subscriptions(c)), "%s is unsubscribed", name)
+	}
+
+	t.Run("a retried post subscribes and refreshes nobody", func(t *testing.T) {
+		unsubscribe(annaCtx, "anna")
+
+		before := subscriptions(aliceCtx)
+
+		// The first post again, same uuid and payload: the author and
+		// the mentioned user it would subscribe are untouched.
+		post(aliceCtx, comment1, anna)
+
+		test.Equalf(t, 0, len(subscriptions(annaCtx)),
+			"the retry does not subscribe the mentioned user again")
+
+		after := subscriptions(aliceCtx)
+
+		expectStrings(t, []string{threadTuple}, subscriptionTuples(after),
+			"alice's subscriptions")
+		test.Equalf(t, before[0].Expires, after[0].Expires,
+			"the retry leaves alice's expiry as it was")
+
+		aliceFeed.expectNone(t, "the retry writes no row")
+		annaFeed.expectNone(t, "the retry writes no row")
+		bobFeed.expectNone(t, "the retry writes no row")
+
+		// Subscribe anna again for the rest of the test.
+		post(annaCtx, comment6)
+
+		aliceFeed.expectOne(t, "alice hears anna's post")
+		bobFeed.expectOne(t, "bob hears anna's post")
+	})
+
+	t.Run("an edit subscribes its author again", func(t *testing.T) {
+		unsubscribe(aliceCtx, "alice")
+
+		_, err := eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+			Uuid:    comment3,
+			Payload: rpcCommentPayload("Edited"),
+		})
+		test.Mustf(t, err, "edit alice's comment")
+
+		expectStrings(t, []string{threadTuple},
+			subscriptionTuples(subscriptions(aliceCtx)),
+			"alice's edit subscribes her again")
+
+		annaFeed.expectOne(t, "anna hears the edit")
+		bobFeed.expectOne(t, "bob hears the edit")
+		aliceFeed.expectNone(t, "the actor's own edit")
 	})
 
 	t.Run("delete, resolve and reopen subscribe nobody", func(t *testing.T) {

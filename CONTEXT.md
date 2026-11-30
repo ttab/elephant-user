@@ -242,7 +242,7 @@ _Avoid_: Document-level subscription (every subscription is to a document)
 A subscription narrowed to a comment thread's uuid as its ref, which the
 service makes itself for each author of a comment in the thread and each
 user mentioned in it, so that they hear the replies. It expires some time
-after the person's latest post or mention in the thread and is never
+after the person's latest post, edit or mention in the thread and is never
 permanent.
 _Avoid_: Participation, following a thread
 

@@ -255,8 +255,9 @@ until something else removes them.
 
 A post subscribes its author and the users it mentions to the thread for
 `THREAD_SUBSCRIPTION_TTL` (`--thread-subscription-ttl`, 14 days), refreshed
-on every later post or mention; an edit does the same for the newly
-mentioned. The cleaner skips a subscription row a post is refreshing and
+on every later post or mention; an edit refreshes its author and subscribes
+the newly mentioned. An explicit unsubscribe from the thread therefore holds
+until they next post, edit a comment or are mentioned. The cleaner skips a subscription row a post is refreshing and
 gets it on its next sweep; the cleaner never waits on a post, so the two
 cannot deadlock.
 
@@ -393,7 +394,9 @@ service window: deployed without it, the subscription RPCs, `Ingest`
 without a recipient and every comment write fail as `internal`. A rollback
 first deletes every narrowed subscription, since the old primary key cannot
 hold two rows for one subject and document, then restores the key and drops
-the columns.
+the columns. A build older than this release cannot subscribe once 009 has
+run, since its upsert targets the old primary key, which matters only where
+a feed build was already running.
 
 A local development database written by a pre-release build of the feed may
 hold mention refs with the user uri in `uuid`, which the service refuses to

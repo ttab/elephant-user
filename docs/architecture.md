@@ -535,7 +535,7 @@ document-only, which matches every event carrying the thread's ref
 subscribe nobody. Only user uris are subscribed, and a mentioned user without
 a document access check, as for a self-subscribe, since the rows carry
 references only. A thread subscription expires `THREAD_SUBSCRIPTION_TTL`
-(14 days) after the subject's latest post or mention in the thread; the
+(14 days) after the subject's latest post, edit or mention in the thread; the
 refresh rule of [The notification feed](#the-notification-feed) means a
 permanent or longer subscription to the same tuple is never shortened, and
 the service never makes one permanent. The upserts run
@@ -548,8 +548,8 @@ waits on a comment write, so the two cannot deadlock (see
 
 What follows from that:
 
-- An explicit unsubscribe from the thread holds only until the person posts
-  in it or is mentioned in it again. There is no mute.
+- An explicit unsubscribe from the thread holds only until they next post,
+  edit a comment or are mentioned in it. There is no mute.
 - A mention always reaches its user for that one event through the key,
   subscribed or not; the subscription only decides whether they hear the
   replies.

@@ -21,11 +21,11 @@ under any user, unit or org key. Every other `NotificationsService` RPC needs
 
 **Behaviour change (comments):** comment writes subscribe the author and the
 newly mentioned users to the thread, a thread subscription lasting 14 days
-by default from their latest post or mention in it, so they hear the replies
-without a subscription to the document. Adjust the lifetime with
+by default from their latest post, edit or mention in it, so they hear the
+replies without a subscription to the document. Adjust the lifetime with
 `--thread-subscription-ttl`. A user leaves a thread with `Unsubscribe`
-naming the thread subscription in `items`, which holds until they next post
-or are mentioned in it. See [Comments](docs/architecture.md#comments).
+naming the thread subscription in `items`, which holds until they next post,
+edit a comment or are mentioned in it. See [Comments](docs/architecture.md#comments).
 
 **Migrations:**
 
@@ -41,8 +41,10 @@ or are mentioned in it. See [Comments](docs/architecture.md#comments).
   and `doc_only` to `notification_subscription` and makes them part of its
   primary key; the defaults keep existing rows broad subscriptions. Run it
   before the deploy, since without it the subscription RPCs, `Ingest`
-  without a recipient and every comment write fail; no service window. A rollback deletes the narrowed
-  subscriptions first. See [Migrations](docs/ops.md#migrations).
+  without a recipient and every comment write fail; no service window. A
+  build older than this release cannot subscribe once 009 has run, since its
+  upsert targets the old primary key, which matters only where a feed build
+  was already running. A rollback deletes the narrowed subscriptions first. See [Migrations](docs/ops.md#migrations).
 
 Changes:
 
