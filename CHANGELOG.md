@@ -9,7 +9,15 @@ detail. Earlier history is not reconstructed.
 **Breaking (Comments):** `WaitForComments` is removed from the `Comments`
 service on both stacks, and comment writes no longer send the
 `comment_update` notification. Nothing called it. The `NotificationsService`
-stream replaces it.
+stream replaces it: comment writes now produce feed rows (below).
+
+**New scope (notifications):** `user_notify` is the only scope
+`NotificationsService.Ingest` accepts; a `user` token is refused. Define it in
+Keycloak and grant it to the client-credentials clients of the producers that
+ingest events, and to nothing else, since a token holding it can write a row
+under any user, unit or org key. Every other `NotificationsService` RPC needs
+`user`. See
+[Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
 
 **Migrations:**
 
@@ -17,48 +25,49 @@ stream replaces it.
   `notification`, `notification_sequence`, `notification_cursor` and
   `notification_subscription`. It touches no existing row. Run it before the
   deploy; no service window. A rollback drops the tables and every
-  notification, subscription and cursor in them.
+  notification, subscription and cursor in them. (#104)
 
 Changes:
 
 - New Connect-only service `elephant.user.v1.NotificationsService`, without
   a Twirp mount: `Subscribe`, `Unsubscribe`, `ListSubscriptions`,
   `ListNotifications`, `Ingest` and the server stream `Stream`. Permissions
-  and error codes are in [RPC APIs](docs/architecture.md#rpc-apis).
+  and error codes are in [RPC APIs](docs/architecture.md#rpc-apis); the feed
+  itself is under
+  [The notification feed](docs/architecture.md#the-notification-feed).
+  (#106, #107)
 - `Stream` replays the rows after the caller's server-held cursor for each of
   its keys, no older than `replay_window_seconds`, then sends live rows and a
   `Keepalive` when it has been quiet. It ends with `unauthenticated` when the
   token expires and `unavailable` on a deploy drain; a client reopens it in
-  both cases.
-- New scope `user_notify`, the only scope that may call `Ingest`; grant it to
-  producer clients.
+  both cases. (#107)
 - Comment writes produce feed rows: `se.ecms.user.comments.created`,
   `.updated`, `.deleted`, `.resolved` and `.reopened`, under the document's
   subscribers and each newly mentioned user, never the actor, with the
   thread, the comment and the newly mentioned users as refs. A post to a resolved
   thread writes `created` and then `reopened`. See
-  [Comments](docs/architecture.md#comments).
+  [Comments](docs/architecture.md#comments). (#109)
 - New flags `--subscription-ttl` (`SUBSCRIPTION_TTL`, default `24h`), the
   lifetime of a notification subscription that gives none of its own, and
   `--notification-retention` (`NOTIFICATION_RETENTION`, default `4320h`, 180
   days), how long the cleaner keeps notification feed rows. The cleaner also
-  deletes expired subscriptions.
+  deletes expired subscriptions. (#105)
 - New flags `--stream-keepalive` (`STREAM_KEEPALIVE`, default `20s`), how
   long a stream stays quiet before a keepalive, `--stream-replay-default`
   (`STREAM_REPLAY_DEFAULT`, default `24h`), the replay window of a request
   that asks for none, and `--stream-replay-max` (`STREAM_REPLAY_MAX`, default
-  `168h`, 7 days), the cap on what a request may ask for.
+  `168h`, 7 days), the cap on what a request may ask for. (#107)
 - New metrics `elephant_user_notifications_written_total{family}` and
   `elephant_user_cleaner_deletions_total{item}`; see
-  [docs/observability.md](docs/observability.md#notification-feed).
+  [docs/observability.md](docs/observability.md#notification-feed). (#105)
 - New metrics `elephant_user_stream_notifications_sent_total{reason}`,
   `elephant_user_stream_keepalives_total` and
   `elephant_user_stream_wakeups_dropped_total`; see
   [docs/observability.md](docs/observability.md#notification-feed). The first
   stage rollout of the stream should be watched from a browser; see
-  [long-lived connections](docs/ops.md#long-lived-connections).
+  [long-lived connections](docs/ops.md#long-lived-connections). (#107)
 - Dependency upgrades: elephant-api to v0.30.0, the release carrying the
-  `NotificationsService` and dropping `WaitForComments`.
+  `NotificationsService` and dropping `WaitForComments`. (#106)
 
 ## [v1.10.0] - 2026-11-16
 

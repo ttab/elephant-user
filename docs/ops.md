@@ -21,16 +21,20 @@ One process with three halves that fail independently:
 
 - **The API** — the Twirp and Connect services for settings documents, key-value properties,
   system messages, inbox messages, comments on repository documents and schema
-  configuration, all against Postgres. Stateless; every replica serves everything.
+  configuration, and the Connect-only notification feed with its long-lived
+  streams, all against Postgres. Stateless; every replica serves everything,
+  and an open stream is held by the replica it landed on until it ends.
   The comments RPCs also ask elephant-repository for the caller's permission
   on the document, the one call the service makes to another service; without
   it they refuse and everything else keeps working.
 - **The LISTEN connection** — one per replica, on a direct Postgres
-  connection, waking long-poll handlers and the schema validator. Without it
-  the API keeps working but every long-poll takes its full timeout and a
-  schema change takes up to five minutes to reach the replica.
+  connection, waking long-poll handlers, notification streams and the schema
+  validator. Without it the API keeps working but every long-poll takes its
+  full timeout, streams send nothing live, and a schema change takes up to
+  five minutes to reach the replica.
 - **The retention cleaner** — one replica at a time, under a job lock,
-  deleting old messages twice a day. Without it nothing is lost; tables grow.
+  deleting old messages, feed rows and expired subscriptions twice a day.
+  Without it nothing is lost; tables grow.
 
 A cleaner failure stops the process, which is restarted rather than left
 serving without retention. The LISTEN connection is restarted in place with a
@@ -240,6 +244,29 @@ is a slow comments API. Posts to one thread serialise on its row, which is
 microseconds. Nothing is retained or swept: comments and deleted comments stay
 until something else removes them.
 
+### 6. An ingested event, and the stream that delivers it
+
+```
+producer (user_notify) ── Ingest(document_uuid, kind, event_uuid, recipient?) ──► replica A
+                          │ recipient set? keys = [recipient]
+                          │ else keys = live subscribers of the document         ← may be none: nothing written
+                          │ BEGIN
+                          │   drop keys that already have event_uuid             ← retry? nothing new
+                          │   upsert notification_sequence per key, sorted       ← row locks, last
+                          │   INSERT notification per key
+                          │   pg_notify('notification_update', {key, id}) per row
+                          │ COMMIT
+                          ▼
+   every replica's LISTEN ──► FanOut ──► Stream handlers whose key set contains the key
+                                          └─ read that row, send it, bump notification_cursor
+```
+
+A row is written whether or not anyone has a stream open, and a stream that
+was not open gets it from its next replay or the client's list. Writers to
+different keys never wait for each other; writers to one key serialise on its
+sequence row for the tail of their transaction. A busy document fans out to
+its subscriber count in rows, all in one transaction.
+
 ## Single-leader work
 
 | Lock | Does | When nobody holds it |
@@ -347,9 +374,10 @@ this service has not taken.
    migrate` in elephant-platform, or `mage sql:db && mage sql:migrate`
    locally).
 2. Keycloak knows the scopes: `user`, `doc_admin`, `schema_admin`,
-   `schema_read`, `user_notify`. Grant `user_notify` to the producer clients
-   that ingest notification events, such as elephant-wires, and to nothing
-   else: it is the only scope `Ingest` accepts. Commenting also needs a repository document scope on the
+   `schema_read`, `user_notify`. Grant `user_notify` to the client-credentials
+   clients of the producers that ingest notification events, such as
+   elephant-wires, and to nothing else: it is the only scope `Ingest` accepts,
+   and a token holding it can write a row under any key. Commenting also needs a repository document scope on the
    caller's token, since the repository refuses `GetPermissions` without one:
    a client on client credentials that is to comment, such as an agent, needs
    `doc_read` or a broader document scope as well as `user`.
@@ -542,6 +570,67 @@ reads 401 now. Not a fault; a contract change to update the consumer for.
 overwrote the first; the eventlog shows both versions. Known limitation; an
 `if_match_version` request field is the fix if shared-document editing grows.
 
+### Notification streams drop about once a minute
+
+Something in front of the service closes quiet connections before the
+keepalive arrives: `STREAM_KEEPALIVE` raised past the ingress idle timeout
+(60 s on the ALB), or a proxy with a shorter one. The client sees the stream
+cut without an RPC code and reopens it, so delivery still works, but every
+reopen is a replay.
+
+Signal: `rpc_stream_duration_seconds{method="Stream"}` bunched at about the
+idle timeout instead of at the token lifetime; `elephant_user_stream_keepalives_total`
+at zero with streams open means no keepalive is being sent at all.
+
+Action: keep `STREAM_KEEPALIVE` well under the shortest idle timeout on the
+path, or raise the ingress idle timeout with an annotation on the ingress
+group. No code change.
+
+### Every stream on a replica reconnects at once
+
+A deploy or a scale-down drained the replica: its streams ended with
+`unavailable` and the clients reopened them elsewhere. Expected on every
+rollout. Streams also end with `unauthenticated` when their token expires,
+spread over time rather than at once.
+
+Signal: `rpc_streams_active{method="Stream"}` falling on one pod and rising on
+the others; `elephant_user_stream_notifications_sent_total{reason="replay"}`
+jumping; `rpc_protocol_responses_total{method="Stream",code="unavailable"}`.
+
+Action: none. Streams that end with `internal` instead are a failed query or
+send; read the log for the handler's error.
+
+### A subscribed user gets no notification for a document
+
+Work from the write back. A producer that is refused never writes:
+`Ingest` without `user_notify` is `permission_denied`. An `Ingest` for a
+document with no live subscriber writes nothing and still succeeds, so an
+expired subscription looks exactly like a producer that sent nothing. The
+actor of a comment write never gets a row for their own change. If the row
+exists, it reached the list; a row the stream did not push is the LISTEN
+connection, below.
+
+Signal: `elephant_user_notifications_written_total{family}` for the producer;
+`rpc_protocol_responses_total{method="Ingest"}` by `code` and `client_id`;
+`ListSubscriptions` for the user, with a `doc_admin` token for someone else.
+
+Action: check the subscription exists and has not expired, then that the
+producer's client holds `user_notify`.
+
+### Notifications show in the list but never arrive live
+
+The streams on a replica are not being woken: its LISTEN connection is down
+or flapping, the same failure that pins long-polls at their timeout. Rows are
+written and listed; only the push is missing, and the next stream's replay
+sends what it missed.
+
+Signal: `elephant_user_stream_notifications_sent_total{reason="live"}` flat
+while `elephant_user_notifications_written_total` counts and streams are open;
+`task_restarts_total{task="pubsub"}`.
+
+Action: as for the long-polls under
+[A settings change does not show up in another tab for 30 seconds](#a-settings-change-does-not-show-up-in-another-tab-for-30-seconds).
+
 ## What to watch, in order
 
 1. `rpc_responses_total{status="500"}` rate — the service's own failures;
@@ -619,10 +708,11 @@ Scopes and what they grant:
 
 | Scope | Grants |
 |---|---|
-| `user` | all `Settings` and `Messages` RPCs on the caller's own data; reading shared docs and inbox messages addressed to the caller's org or units; pushing system messages and inbox messages to a user; the `Comments` RPCs, with a document permission |
+| `user` | `Settings` and `Messages` on the caller's own data, shared docs and inbox messages to its org or units; pushing messages to a user; `Comments`, with a document permission; `NotificationsService` but `Ingest` |
 | `doc_admin` | writing settings documents owned by, and pushing inbox messages to, an org or unit the caller belongs to; deleting another author's comment on a document the caller may write |
 | `schema_admin` | registering and activating config generations, toggling deprecations |
 | `schema_read` | reading generations, schemas and deprecations |
+| `user_notify` | `Ingest` only: writing feed rows for a document's subscribers or under a named user, unit or org key; no other scope does |
 
 The scopes do not decide comment access: the repository does, from the
 document's ACL and the caller's own document scopes, so a token that is to
@@ -655,9 +745,14 @@ unauthenticated and internal only.
   before a new stream's listener registers, is not pushed; the client sees it
   in its next list, and the next stream's replay sends it unless a later row
   under the same key moved the cursor past it.
-- **A comment change reaches no other client.** Comment writes notify
-  nobody and send nothing to the notification feed yet; a client sees
-  another's change only when it re-lists the threads.
+- **Thread participants get nothing.** A comment write reaches the
+  document's subscribers and the users it newly mentions; a thread's creator
+  and earlier authors get a row only if they are subscribed to the document.
+- **Unit and org keys are nearly empty.** Settings, inbox and system messages
+  write no feed rows yet; the only unit or org rows come from an `Ingest`
+  that names the key.
+- **No acks.** A push that never reached the client is not resent on that
+  stream; the client lists on start, and that is the recovery.
 - **No readiness entry for the repository.** An unset or unreachable
   `REPOSITORY_ENDPOINT` shows only in the comments RPCs and
   `elephant_user_permission_lookups_total`.

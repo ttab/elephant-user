@@ -1,8 +1,8 @@
 # Architecture
 
 How elephant-user is built: the process model, the path a write takes to the
-database and out to long-polling clients, each subsystem, and the RPC surface
-with the scopes that guard it. Start here before changing the service.
+database and out to long-polling and streaming clients, each subsystem, the
+notification feed, and the RPC surface with the scopes that guard it. Start here before changing the service.
 
 | Document | What it settles |
 |---|---|
@@ -10,7 +10,7 @@ with the scopes that guard it. Start here before changing the service.
 | [`ops.md`](ops.md) | Dependencies, deployment shape, bootstrap order, failure modes and their signals. |
 | [`observability.md`](observability.md) | Every metric the service exports and what a change in it means. |
 | [`../CONTEXT.md`](../CONTEXT.md) | What the words mean: the service's own vocabulary. |
-| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did, and what must not be reintroduced. |
+| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did: the shared-row inbox (0001), comment access ([0002](adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](adr/0003-notification-feed-is-a-keyed-log.md)). |
 
 This document does not say what to do when something breaks (that is
 `ops.md`) or what a metric means (`observability.md`). It links to the code
@@ -296,6 +296,89 @@ validation — the elephant client's BFF pushes `type: "rpc_error"` toasts and
 the clients poll them. The RPC shapes are frozen because those callers depend
 on them; do not extend them.
 
+### The notification feed
+
+The feed (`schema/007_notifications.sql`, `internal/notifications_store.go`)
+is a keyed log: one `notification` row per event and key, where a key is a
+user uri in any of the three forms a subject can take (`core://user/`,
+`core://application/`, `keycloak://user/`), a unit uri (`core://unit/`) or an
+org uri (`core://org/`), the set `isFeedKey` in `internal/access.go` accepts.
+Document uuids are not keys. A row carries the event's kind, document, refs,
+actor, `event_uuid`, time and producer meta, never a body. Why the feed has
+this shape is [ADR-0003](adr/0003-notification-feed-is-a-keyed-log.md).
+
+| Table | Holds |
+|---|---|
+| `notification` | the rows, `(key, id)` primary, `(key, event_uuid)` unique |
+| `notification_sequence` | one row per key, the last id handed out under it |
+| `notification_cursor` | a subject's delivered position per key |
+| `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent |
+
+**Keys.** A reader's keys are its token's claims: the subject, the org and
+every unit, the set `getAllOwners` gives, and nothing else. A unit or org key
+is just another key the reader brings, so group delivery is read-side as in
+the inbox: an event for a unit is one row under the unit's key, never a row
+per member, and the service needs no membership directory
+([ADR-0001](adr/0001-inbox-shared-row-with-per-reader-state.md)). Each key has
+its own commit-ordered ids from its `notification_sequence` row (see
+[Ids that tail correctly](#ids-that-tail-correctly)); there is no order across
+keys and none is needed.
+
+**Who writes rows, under which keys.** Two producers write today:
+
+- `Ingest`, for a producer outside the service holding the `user_notify`
+  scope. Without `recipient` it writes under every live subscriber of the
+  document, and nothing when there is none; with one it writes under that
+  key alone, which may be a user, a unit or an org. The producer never learns
+  who was subscribed.
+- Comment writes, under the document's live subscribers and each newly
+  mentioned user, minus the actor (see [Comments](#comments)).
+
+`NotificationFamily` also names `settings`, `inbox` and `messages`, reserved
+for those families when they write rows next to their polls; until then the
+unit and org keys receive rows only from an `Ingest` that names one.
+
+**Subscriptions are resolved at write time.** A subscription is one row per
+subject and document with an expiry, made through `Subscribe`; a document
+event becomes rows under the keys of the document's live subscribers, read
+inside the writing transaction (`listDocumentSubscribers`). Subscriptions only
+enter the resolution of document events: a row for a recipient or a mention
+lands under that key whatever its subscriptions, and claims need no
+subscription, since the reader already brings them. Only users subscribe;
+units and orgs cannot. Expiry stops new rows for that subscriber and
+document; rows already written stay until retention, and the cleaner deletes
+the expired subscription. How long a subscription lives, and when a client
+makes one, is the client's policy: the service stores the item's TTL, until
+time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given.
+
+**The write path.** `insertNotifications` is the feed's one writer, called by
+`Ingest` through `InsertNotifications` in a transaction of its own and by the
+comment store inside the comment's transaction. In that transaction it
+drops the keys that already have a row for the event, takes the remaining
+keys' sequence rows in sorted order, stamps `created` once, inserts one row
+per key with `ON CONFLICT DO NOTHING` on `(key, event_uuid)`, and queues
+`pg_notify('notification_update', {key, id})` per row. **The sequence rows
+are the last locks the transaction takes, in sorted key order**, so two
+writers with overlapping keys cannot deadlock and a writer's own data rows
+are locked before. **The row is always written: whether anyone is connected
+is never a branch**, since a write cannot know, and across pods could not
+know at all. A repeated `event_uuid` writes nothing new under a key that has
+it, which is what makes a retried `Ingest` safe. Rows written are counted in
+`elephant_user_notifications_written_total{family}` after commit.
+
+**The cursor is held on the server.** One `notification_cursor` row per
+subject and key, moved forward only, never sent to or taken from the client.
+It is a separate table from the sequence on purpose: writes lock the
+sequence, delivery bumps the cursor, and the two never share a row, so
+delivery never contends with a write. How a stream uses it is under
+[The notification stream](#the-notification-stream). A client lists with
+`ListNotifications` on start, then opens the stream, and drops any row it has
+already seen; there are no acks.
+
+Rows are kept for `NOTIFICATION_RETENTION` (180 days) and the sequence rows
+for ever, so a key's ids never restart (see
+[Retention cleaner](#retention-cleaner)).
+
 ### Comments
 
 Threads of comments on repository documents (`schema/006_comments.sql`,
@@ -383,8 +466,8 @@ rows commit with the comment or not at all, and counts them in
   only. Only user uris (`isUserURI`) count as mentioned users here; a
   mention of anything else stays in the comment and reaches no key. Thread
   participants (its creator, its authors, everyone mentioned in it) are not
-  keys: whether they should be is undecided, and adding them is a query in
-  `commentEventKeys`, which takes the thread and the transaction for it.
+  keys yet; adding them is a change in `commentEventKeys`, which takes the
+  thread and the transaction for it.
 - **The event.** `document_uuid` is the thread's document. `document_type`
   is empty: threads do not store their document's type and `CreateComment`
   does not carry it. The actor is the caller's subject. A `mention` ref
@@ -410,8 +493,8 @@ with fractional seconds, since `ListMentions` pages on `created`.
 `NotificationsService.Stream` (`internal/notifications_stream.go`) is the
 service's one long-lived connection: a Connect server stream a client keeps
 open, carrying feed rows and keepalives. A stream reads every key the token
-carries: the subject, the org and every unit, the set `getAllOwners` gives,
-sorted.
+carries, the reader's keys under [The notification feed](#the-notification-feed),
+in sorted order.
 
 **Start.** The handler checks the `user` scope and `replay_window_seconds`
 before it sends anything and wraps its context with
