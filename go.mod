@@ -12,7 +12,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ttab/elephant-api v0.33.0
 	github.com/ttab/elephantine v0.33.0
-	github.com/ttab/eltest v0.5.0
+	github.com/ttab/eltest v0.6.0
 	github.com/ttab/mage v0.17.0
 	github.com/ttab/newsdoc v1.1.0
 	github.com/ttab/revisor v1.0.3
