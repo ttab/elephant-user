@@ -79,20 +79,18 @@ type addressedEvent struct {
 // Ids are per key and commit-ordered: each key's notification_sequence row
 // is upserted and row-locked until commit by NextNotificationID, the
 // nextMessageID pattern. The union of the events' keys is walked once in
-// sorted order, and under each key the events that address it take their
-// ids in the caller's order, so every sequence row is locked exactly once, in
-// sorted order, and two writers with overlapping key sets cannot deadlock
-// however their events divide the keys. Within a key, an earlier event in
-// the slice gets the lower id. created is stamped once, after every id is
-// taken, so it follows id order within a key. The sequence rows must
-// be the last locks the transaction takes: a caller that locks rows of its
-// own does so before calling.
+// sorted order, so every sequence row is locked exactly once, in sorted
+// order, however the events divide the keys; under a key the events take
+// ids in the caller's order, and created is stamped after every id so it
+// follows id order. The sequence rows must be the last locks the
+// transaction takes: a caller that locks rows of its own does so before
+// calling.
 //
-// For each event, the keys that already have a row for it are dropped
-// before any sequence row is taken, so a retry consumes no id. Two writers
-// racing with the same event both pass that check; the loser's insert is a
-// no-op under ON CONFLICT DO NOTHING and leaves a gap in the key's ids,
-// which a reader tailing on id > position never notices.
+// Keys that already have a row for an event are dropped before any
+// sequence row is taken, so a retry consumes no id. Two writers racing with
+// the same event both pass that check; the loser's insert is a no-op under
+// ON CONFLICT DO NOTHING and leaves a gap in the key's ids, which a reader
+// tailing on id > position never notices.
 func insertNotifications(
 	ctx context.Context, q *postgres.Queries, events []addressedEvent,
 ) ([]Notification, error) {
@@ -361,13 +359,9 @@ func notificationFromRow(r postgres.Notification) (Notification, error) {
 }
 
 // Subscribe subscribes the subject to the items and returns the
-// subscriptions as stored, ordered by document uuid, kind prefix, ref uuid
-// and doc only. An item without a lifetime gets the store's default TTL.
-// When a subscription is given twice, the last item for it stands.
-//
-// Subscribing again to an existing subscription refreshes it: a permanent
-// one stays permanent, and an expiring one keeps the later of the two
-// expiries. Shortening a subscription is an unsubscribe.
+// subscriptions as stored, in key order. An item without a lifetime gets
+// the store's default TTL; when a subscription is given twice, the last
+// item stands; an existing one is refreshed, see upsertSubscriptions.
 func (s *PGStore) Subscribe(
 	ctx context.Context, subject string, items []SubscriptionItem,
 ) ([]Subscription, error) {
@@ -417,11 +411,10 @@ func (s *PGStore) Subscribe(
 }
 
 // upsertSubscriptions writes the subscriptions inside the caller's
-// transaction and returns them as stored, in the order it wrote them: by
-// subject, then by key. The order makes two writers with overlapping
-// subscriptions lock the rows in the same order. An existing subscription
-// is refreshed rather than replaced: a permanent one stays permanent, and
-// an expiring one keeps the later of the two expiries.
+// transaction, by subject then by key so that overlapping writers lock the
+// rows in one order, and returns them as stored. An existing subscription
+// is refreshed: a permanent one stays permanent, an expiring one keeps the
+// later of the two expiries.
 func upsertSubscriptions(
 	ctx context.Context, q *postgres.Queries, subs []Subscription,
 ) ([]Subscription, error) {
@@ -497,15 +490,10 @@ func (s *PGStore) subscriptionExpiry(
 }
 
 // Unsubscribe removes, in one transaction, the subject's broad
-// subscriptions to the documents, the ones that match every event on a
-// document, and the subject's subscriptions with exactly the given keys.
-// Narrower subscriptions to the documents stay unless their keys are given.
-// Documents and keys the subject has no subscription for are ignored.
-//
-// The rows are deleted one at a time in key order, a document's broad
-// subscription first among its keys, which is the order upsertSubscriptions
-// locks them in, so an unsubscribe and a subscribe that overlap cannot
-// deadlock.
+// subscriptions to the documents and its subscriptions with exactly the
+// given keys; narrower subscriptions to the documents stay unless their
+// keys are given, and what does not exist is ignored. Rows are deleted in
+// key order, the order upsertSubscriptions locks them in.
 func (s *PGStore) Unsubscribe(
 	ctx context.Context, subject string,
 	documentUUIDs []uuid.UUID, keys []SubscriptionKey,

@@ -55,10 +55,9 @@ func (s *PGStore) CreateComment(
 		written = 0
 
 		// The thread row lock is the only data row lock the post
-		// takes; the thread subscription upserts follow it, and the
-		// feed's sequence rows come after those, last. The lock
-		// serialises posts to one thread, so the timestamp taken after
-		// it orders comments in commit order.
+		// takes, before the subscription upserts and the sequence
+		// rows. It serialises posts to one thread, so the timestamp
+		// taken after it orders comments in commit order.
 		row, threadCreated, err := lockOrCreateThread(ctx, q,
 			comment.ThreadUUID, documentUUID, kind, comment.Author)
 		if err != nil {
@@ -286,11 +285,8 @@ func canonicalJSON(data []byte) ([]byte, error) {
 // the payload, otherwise ErrNotCommentAuthor; a deleted comment is
 // ErrCommentDeleted. Mentions are derived again from the new payload.
 //
-// An edit refreshes the author's thread subscription and subscribes the
-// users the new payload mentions that the old one did not, see
-// subscribeToThread. It writes an updated event to the feed, addressed to
-// the thread's and the document's subscribers and to those newly mentioned
-// users.
+// An edit refreshes the author's thread subscription, subscribes the newly
+// mentioned users to the thread, and writes an updated event to the feed.
 func (s *PGStore) UpdateComment(
 	ctx context.Context, commentUUID uuid.UUID,
 	author string, payload json.RawMessage,
@@ -597,18 +593,11 @@ func (s *PGStore) setThreadResolved(
 }
 
 // subscribeToThread subscribes the subjects that are user uris to the
-// thread: the tuple (document, no kind prefix, the thread's uuid, not doc
-// only), expiring after the store's thread subscription TTL. An existing
-// subscription is refreshed by the upsert's rule, so a permanent or longer
-// one is never shortened. It runs inside the comment write's transaction
-// after the thread row is locked and before the feed's keys are resolved,
-// so the author's subscription exists when they are; the actor is removed
-// from the keys all the same. The upserts are row writes in subject order,
-// not locks the fan-out contends with.
-//
-// A mentioned user is subscribed without asking the repository whether
-// they may read the document, as a self-subscribe is: the rows the
-// subscription produces carry references, never content.
+// thread, the tuple (document, "", thread, false), for the store's thread
+// subscription TTL; an existing subscription is refreshed by the upsert's
+// rule. It runs after the thread row is locked and before the feed's keys
+// are resolved, in subject order. No document access is checked, as for a
+// self-subscribe: the rows carry references, never content.
 func (s *PGStore) subscribeToThread(
 	ctx context.Context, q *postgres.Queries,
 	documentUUID uuid.UUID, threadUUID uuid.UUID, subjects []string,
@@ -655,24 +644,13 @@ type commentChange struct {
 	Mentioned    []string
 }
 
-// writeCommentEvents writes each change to the feed as one event, inside
-// the comment write's transaction, and returns the number of rows written
-// for the caller to count after commit. It runs after the comment and
-// thread rows are written: the sequence rows insertNotifications locks are
-// the last locks of the transaction.
-//
-// Every change's keys are resolved before any sequence row is locked, each
-// from the subscribers that match its own kind and refs (see
-// commentEventKeys), and the events go to insertNotifications in one call,
-// in the order of the changes. The events can address different key sets,
-// and the one call is what locks the sequence rows of all of them in sorted
-// order. Resolving all keys first also means a subscriber committed while
-// the write waits on a sequence row is addressed by none of them.
-//
+// writeCommentEvents writes each change to the feed as one event and
+// returns the number of rows written, for the caller to count after
+// commit. It resolves every change's keys first, then hands all the events
+// to insertNotifications in one call, which takes the sequence rows as
+// the transaction's last locks; the events can address different key sets.
 // The events carry the thread's document uuid but no document type, which
-// threads do not store. Their refs are the thread, the comment when there is
-// one, and a mention per newly mentioned user, carrying the user's uri and
-// the uuid derived from it.
+// threads do not store.
 func writeCommentEvents(
 	ctx context.Context, q *postgres.Queries, changes ...commentChange,
 ) (int, error) {
@@ -738,9 +716,8 @@ func commentEventRefs(change commentChange) []NotificationReference {
 // under: the document's subscribers that match the change's event and the
 // newly mentioned users, without the actor, who never gets a row for their
 // own change. A reader who is both gets one row, as the event is written
-// once. Thread participants need nothing here: the writes subscribe them
-// to the thread (subscribeToThread), and the event's thread ref makes them
-// subscribers.
+// once. Thread participants are thread subscribers (subscribeToThread) and
+// need nothing here.
 func commentEventKeys(subscribers []string, change commentChange) []string {
 	keys := slices.Clone(subscribers)
 

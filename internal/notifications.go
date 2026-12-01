@@ -106,15 +106,11 @@ type SubscriptionItem struct {
 
 // Subscription is a subject's interest in a document: matching document
 // events become rows under the subject's key while it lives. Expires is nil
-// for a permanent subscription.
-//
-// A subscription is identified by all of Subject, DocumentUUID, KindPrefix,
-// RefUUID and DocOnly, and the last three narrow what it matches. An empty
-// KindPrefix matches every kind, else an event whose kind is the prefix or
-// starts with the prefix followed by a dot. A nil RefUUID matches every
-// event, else an event with the uuid among its refs. DocOnly matches only
-// events without refs. The zero values together match every event on the
-// document, the broad subscription.
+// for a permanent subscription. It is identified by Subject, DocumentUUID,
+// KindPrefix, RefUUID and DocOnly; the last three narrow the match: a kind
+// prefix on label boundaries, a uuid among the event's refs, or no refs at
+// all. Their zero values match every event on the document, the broad
+// subscription.
 type Subscription struct {
 	Subject      string
 	DocumentUUID uuid.UUID
