@@ -45,7 +45,7 @@ const (
 
 // Rels of the references on a comment feed row: the thread, the comment
 // for an event about a comment, and one mention per newly mentioned user,
-// with the user uri as its uuid.
+// with the user uri as its uri and the uuid derived from it.
 const (
 	CommentRefThread  = "thread"
 	CommentRefComment = "comment"

@@ -34,6 +34,7 @@ type PGStore struct {
 	metrics *Metrics
 
 	subscriptionTTL       time.Duration
+	threadSubscriptionTTL time.Duration
 	notificationRetention time.Duration
 
 	Messages      *pg.FanOut[MessageEvent]
@@ -56,6 +57,15 @@ func WithSubscriptionTTL(ttl time.Duration) PGStoreOption {
 	}
 }
 
+// WithThreadSubscriptionTTL sets how long the thread subscription a
+// comment write makes for its author and newly mentioned users lives,
+// overriding DefaultThreadSubscriptionTTL.
+func WithThreadSubscriptionTTL(ttl time.Duration) PGStoreOption {
+	return func(s *PGStore) {
+		s.threadSubscriptionTTL = ttl
+	}
+}
+
 // WithNotificationRetention sets how old a feed row gets before the
 // cleaner deletes it, overriding DefaultNotificationRetention.
 func WithNotificationRetention(retention time.Duration) PGStoreOption {
@@ -75,6 +85,7 @@ func NewPGStore(
 		metrics: metrics,
 
 		subscriptionTTL:       DefaultSubscriptionTTL,
+		threadSubscriptionTTL: DefaultThreadSubscriptionTTL,
 		notificationRetention: DefaultNotificationRetention,
 
 		Messages:      pg.NewFanOut[MessageEvent](NotifyChannelMessageUpdate),
@@ -220,7 +231,12 @@ func (s *PGStore) removeOldMessages(ctx context.Context) error {
 const cleanerBatchSize = 1000
 
 // removeExpiredSubscriptions deletes subscriptions whose expiry has passed,
-// in batches until none are left.
+// in batches until none are left. The batch is selected FOR UPDATE SKIP
+// LOCKED, so the sweep never waits on a writer refreshing a row and cannot
+// deadlock with one; a skipped row is taken by a later batch. The delete
+// still repeats the expiry test on the rows it deletes, since Postgres
+// re-checks only the outer conditions on a row updated by a transaction it
+// waited for.
 func (s *PGStore) removeExpiredSubscriptions(ctx context.Context) error {
 	now := pg.Time(time.Now())
 

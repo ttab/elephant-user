@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephantine/test"
@@ -84,7 +85,9 @@ func (w *feedWatcher) expectOne(t *testing.T, msg string) *userv1.Notification {
 const feedDoc = "a7000000-0000-4000-8000-000000000001"
 
 // expectCommentRow checks a comment feed row: its key, kind, actor and
-// refs, given as "rel=uuid" in order, and that it is about feedDoc.
+// refs, given as "rel=uuid" in order, and that it is about feedDoc. A
+// mention ref is given as "mention=uri", and its uuid must be the uuidv5
+// of the uri in the URL namespace; no other ref carries a uri.
 func expectCommentRow(
 	t *testing.T, n *userv1.Notification,
 	key string, kind string, actor string, refs ...string,
@@ -100,7 +103,19 @@ func expectCommentRow(
 
 	got := make([]string, len(n.Refs))
 	for i, r := range n.Refs {
-		got[i] = r.Rel + "=" + r.Uuid
+		if r.Rel != "mention" {
+			test.Equalf(t, "", r.Uri, "no uri on a %s ref", r.Rel)
+
+			got[i] = r.Rel + "=" + r.Uuid
+
+			continue
+		}
+
+		test.Equalf(t,
+			uuid.NewSHA1(uuid.NameSpaceURL, []byte(r.Uri)).String(), r.Uuid,
+			"mention ref uuid derived from its uri")
+
+		got[i] = r.Rel + "=" + r.Uri
 	}
 
 	expectStrings(t, refs, got, "row refs")
@@ -110,7 +125,9 @@ func expectCommentRow(
 // keys and refs of a create, a mention, edits without and with a new
 // mention, a delete, a resolve, a reopen and a reopen by posting, that the
 // actor never gets a row for their own write, and that a reader who is
-// both subscribed and mentioned gets one row.
+// both subscribed and mentioned gets one row. Authors and mentioned users
+// are subscribed to the thread by their writes, so after the first post
+// they hear every later event on it.
 func TestCommentsFeed(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
@@ -206,9 +223,12 @@ func TestCommentsFeed(t *testing.T) {
 		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
 			reader, updated, alice,
 			"thread="+thread, "comment="+comment1)
+		expectCommentRow(t, annaFeed.expectOne(t, "thread subscriber"),
+			anna, updated, alice,
+			"thread="+thread, "comment="+comment1)
 
-		annaFeed.expectNone(t, "an edit does not mention anna again")
 		aliceFeed.expectNone(t, "the actor's own edit")
+		boFeed.expectNone(t, "not in the thread yet")
 	})
 
 	t.Run("edit with a new mention", func(t *testing.T) {
@@ -226,8 +246,9 @@ func TestCommentsFeed(t *testing.T) {
 			reader, updated, alice, refs...)
 		expectCommentRow(t, boFeed.expectOne(t, "newly mentioned"),
 			bo, updated, alice, refs...)
+		expectCommentRow(t, annaFeed.expectOne(t, "thread subscriber"),
+			anna, updated, alice, refs...)
 
-		annaFeed.expectNone(t, "already mentioned")
 		aliceFeed.expectNone(t, "the actor's own edit")
 	})
 
@@ -245,9 +266,12 @@ func TestCommentsFeed(t *testing.T) {
 			alice, created, bob, refs...)
 		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
 			reader, created, bob, refs...)
+		expectCommentRow(t, annaFeed.expectOne(t, "thread subscriber"),
+			anna, created, bob, refs...)
+		expectCommentRow(t, boFeed.expectOne(t, "thread subscriber"),
+			bo, created, bob, refs...)
 
 		bobFeed.expectNone(t, "the actor's own post")
-		annaFeed.expectNone(t, "not mentioned this time")
 	})
 
 	t.Run("delete", func(t *testing.T) {
@@ -255,19 +279,26 @@ func TestCommentsFeed(t *testing.T) {
 			&user.DeleteCommentRequest{Uuid: comment1})
 		test.Mustf(t, err, "delete the comment")
 
+		refs := []string{"thread=" + thread, "comment=" + comment1}
+
 		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
-			reader, deleted, alice,
-			"thread="+thread, "comment="+comment1)
+			reader, deleted, alice, refs...)
+
+		for subject, w := range map[string]*feedWatcher{
+			anna: annaFeed, bo: boFeed, bob: bobFeed,
+		} {
+			expectCommentRow(t, w.expectOne(t, "thread subscriber"),
+				subject, deleted, alice, refs...)
+		}
 
 		aliceFeed.expectNone(t, "the actor's own delete")
-		annaFeed.expectNone(t, "a delete addresses subscribers only")
-		boFeed.expectNone(t, "a delete addresses subscribers only")
 
 		_, err = eu.Comments.DeleteComment(aliceCtx,
 			&user.DeleteCommentRequest{Uuid: comment1})
 		test.Mustf(t, err, "delete the comment again")
 
 		readerFeed.expectNone(t, "a repeated delete writes nothing")
+		annaFeed.expectNone(t, "a repeated delete writes nothing")
 	})
 
 	t.Run("resolve and reopen", func(t *testing.T) {
@@ -275,8 +306,13 @@ func TestCommentsFeed(t *testing.T) {
 			&user.ResolveThreadRequest{Uuid: thread})
 		test.Mustf(t, err, "resolve the thread")
 
-		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
-			reader, resolved, alice, "thread="+thread)
+		for subject, w := range map[string]*feedWatcher{
+			reader: readerFeed, anna: annaFeed, bo: boFeed, bob: bobFeed,
+		} {
+			expectCommentRow(t, w.expectOne(t, "subscriber"),
+				subject, resolved, alice, "thread="+thread)
+		}
+
 		aliceFeed.expectNone(t, "the actor's own resolve")
 
 		_, err = eu.Comments.ResolveThread(aliceCtx,
@@ -289,10 +325,13 @@ func TestCommentsFeed(t *testing.T) {
 			&user.ReopenThreadRequest{Uuid: thread})
 		test.Mustf(t, err, "reopen the thread")
 
-		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
-			reader, reopened, bob, "thread="+thread)
-		expectCommentRow(t, aliceFeed.expectOne(t, "subscribed alice"),
-			alice, reopened, bob, "thread="+thread)
+		for subject, w := range map[string]*feedWatcher{
+			reader: readerFeed, alice: aliceFeed, anna: annaFeed, bo: boFeed,
+		} {
+			expectCommentRow(t, w.expectOne(t, "subscriber"),
+				subject, reopened, bob, "thread="+thread)
+		}
+
 		bobFeed.expectNone(t, "the actor's own reopen")
 	})
 
@@ -301,7 +340,9 @@ func TestCommentsFeed(t *testing.T) {
 			&user.ResolveThreadRequest{Uuid: thread})
 		test.Mustf(t, err, "resolve the thread")
 
-		readerFeed.next(t)
+		for _, w := range []*feedWatcher{readerFeed, annaFeed, boFeed, bobFeed} {
+			w.next(t)
+		}
 
 		_, err = eu.Comments.CreateComment(bobCtx, &user.CreateCommentRequest{
 			Uuid:       comment3,
@@ -329,9 +370,17 @@ func TestCommentsFeed(t *testing.T) {
 			t.Fatal("the two events share an event uuid")
 		}
 
-		expectCommentRow(t, annaFeed.expectOne(t, "mentioned, not subscribed"),
-			anna, created, bob,
+		// Anna is mentioned and subscribed to the thread: one row per
+		// event, the created one with her mention.
+		annaRows := annaFeed.next(t)
+		if len(annaRows) != 2 {
+			t.Fatalf("got %d rows for anna, want 2", len(annaRows))
+		}
+
+		expectCommentRow(t, annaRows[0], anna, created, bob,
 			"thread="+thread, "comment="+comment3, "mention="+anna)
+		expectCommentRow(t, annaRows[1], anna, reopened, bob,
+			"thread="+thread)
 
 		bobFeed.expectNone(t, "the actor's own post")
 	})

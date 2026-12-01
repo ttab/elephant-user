@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"bytes"
+	"cmp"
 	"errors"
 	"time"
 
@@ -10,6 +12,11 @@ import (
 // DefaultSubscriptionTTL is how long a subscription lives when the
 // subscriber gives no lifetime of its own.
 const DefaultSubscriptionTTL = 24 * time.Hour
+
+// DefaultThreadSubscriptionTTL is how long a thread subscription made by a
+// comment write lives: 14 days from the subject's latest post, edit or
+// mention in the thread.
+const DefaultThreadSubscriptionTTL = 14 * 24 * time.Hour
 
 // DefaultNotificationRetention is how long the cleaner keeps feed rows: six
 // months, like the inbox.
@@ -52,12 +59,14 @@ type Notification struct {
 
 // NotificationReference is something else an event refers to, such as a
 // thread, a comment or an assignment. UUID is the referenced entity's uuid,
-// except for a mention, where it is the mentioned user's uri: the field is
-// a string on the wire, and a reader finds its own uri there.
+// and every ref has one. URI is set when the ref points at a person, today
+// a mentioned user: then UUID is derived from it with referenceUUIDForURI,
+// and a reader recognises a mention of itself by its own uri.
 type NotificationReference struct {
-	Rel  string `json:"rel"`
-	UUID string `json:"uuid"`
-	Type string `json:"type,omitempty"`
+	Rel  string    `json:"rel"`
+	UUID uuid.UUID `json:"uuid"`
+	Type string    `json:"type,omitempty"`
+	URI  string    `json:"uri,omitempty"`
 }
 
 // NotificationSourceEvent is the event a producer hands to the fan-out,
@@ -83,18 +92,71 @@ type NotificationEvent struct {
 
 // SubscriptionItem asks for a subscription to a document. At most one of
 // TTL, Until and Permanent is given; none means the store's default TTL.
+// KindPrefix, RefUUID and DocOnly narrow it, see Subscription; their zero
+// values ask for every event on the document.
 type SubscriptionItem struct {
 	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
 	TTL          time.Duration
 	Until        *time.Time
 	Permanent    bool
 }
 
-// Subscription is a subject's interest in a document: document events
-// become rows under the subject's key while it lives. Expires is nil for a
-// permanent subscription.
+// Subscription is a subject's interest in a document: matching document
+// events become rows under the subject's key while it lives. Expires is nil
+// for a permanent subscription. It is identified by Subject, DocumentUUID,
+// KindPrefix, RefUUID and DocOnly; the last three narrow the match: a kind
+// prefix on label boundaries, a uuid among the event's refs, or no refs at
+// all. Their zero values match every event on the document, the broad
+// subscription.
 type Subscription struct {
 	Subject      string
 	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
 	Expires      *time.Time
+}
+
+// SubscriptionKey identifies one of a subject's subscriptions.
+type SubscriptionKey struct {
+	DocumentUUID uuid.UUID
+	KindPrefix   string
+	RefUUID      uuid.UUID
+	DocOnly      bool
+}
+
+// Key returns what identifies the subscription for its subject.
+func (s Subscription) Key() SubscriptionKey {
+	return SubscriptionKey{
+		DocumentUUID: s.DocumentUUID,
+		KindPrefix:   s.KindPrefix,
+		RefUUID:      s.RefUUID,
+		DocOnly:      s.DocOnly,
+	}
+}
+
+// compareSubscriptionKeys orders keys by document uuid, kind prefix, ref
+// uuid and doc only, false first. The store upserts in this order, so that
+// two subscribes of one subject lock their rows in the same order.
+func compareSubscriptionKeys(a, b SubscriptionKey) int {
+	return cmp.Or(
+		bytes.Compare(a.DocumentUUID[:], b.DocumentUUID[:]),
+		cmp.Compare(a.KindPrefix, b.KindPrefix),
+		bytes.Compare(a.RefUUID[:], b.RefUUID[:]),
+		compareBools(a.DocOnly, b.DocOnly),
+	)
+}
+
+func compareBools(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	default:
+		return -1
+	}
 }

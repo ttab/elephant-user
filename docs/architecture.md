@@ -10,7 +10,12 @@ notification feed, and the RPC surface with the scopes that guard it. Start here
 | [`ops.md`](ops.md) | Dependencies, deployment shape, bootstrap order, failure modes and their signals. |
 | [`observability.md`](observability.md) | Every metric the service exports and what a change in it means. |
 | [`../CONTEXT.md`](../CONTEXT.md) | What the words mean: the service's own vocabulary. |
-| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did: the shared-row inbox (0001), comment access ([0002](adr/0002-comment-access-follows-the-repository-document.md)), the keyed feed ([0003](adr/0003-notification-feed-is-a-keyed-log.md)). |
+| [`adr/`](adr/0001-inbox-shared-row-with-per-reader-state.md) | Why a decision went the way it did; the records are listed under the table. |
+
+The decision records: [0001](adr/0001-inbox-shared-row-with-per-reader-state.md) the shared-row inbox,
+[0002](adr/0002-comment-access-follows-the-repository-document.md) comment access,
+[0003](adr/0003-notification-feed-is-a-keyed-log.md) the keyed feed,
+[0004](adr/0004-subscriptions-narrow-on-the-document.md) subscriptions narrowed on the document.
 
 This document does not say what to do when something breaks (that is
 `ops.md`) or what a metric means (`observability.md`). It links to the code
@@ -202,15 +207,17 @@ delivered. Two mechanisms, same principle:
   alone, so ids never restart after old messages are deleted.
 - **Notification ids** are per key, from `notification_sequence`, the same
   upsert as `message_write_lock` (`insertNotifications`,
-  `internal/notifications_store.go`). One event addresses several keys, so
-  the fan-out takes their sequence rows in sorted key order, all of them
-  before it stamps `created`, and two fan-outs with overlapping keys cannot
-  deadlock. They are the last locks the transaction takes: a writer with rows
-  of its own locks those first. A retried event is skipped before its key's
-  row is taken; only two writers racing with the same event leave a gap,
-  which a tail on `id > position` never notices. The cleaner leaves the
-  sequence rows alone. `TestConcurrentNotificationFanOut` deadlocks without
-  the sort.
+  `internal/notifications_store.go`). One write's events address several
+  keys, so the fan-out takes all of them in one call and walks the union of
+  their keys once in sorted order, locking each sequence row once, all of
+  them before it stamps `created`, and two fan-outs with overlapping keys
+  cannot deadlock. They are the last locks the transaction takes: a writer
+  with rows of its own locks those first. A retried event is skipped before
+  its key's row is taken; only two writers racing with the same event leave
+  a gap, which a tail on `id > position` never notices. The cleaner leaves
+  the sequence rows alone. `TestConcurrentNotificationFanOut` deadlocks
+  without the sort, `TestConcurrentCommentReopenFanOut` with a call per
+  event.
 
 **The counter must be the last lock a transaction acquires.** It is shared by
 every eventlog writer, so a transaction holding it while it goes on to lock
@@ -312,7 +319,7 @@ this shape is [ADR-0003](adr/0003-notification-feed-is-a-keyed-log.md).
 | `notification` | the rows, `(key, id)` primary, `(key, event_uuid)` unique |
 | `notification_sequence` | one row per key, the last id handed out under it |
 | `notification_cursor` | a subject's delivered position per key |
-| `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent |
+| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and `doc_only`; `expires_at` null for permanent |
 
 **Keys.** A reader's keys are its token's claims: the subject, the org and
 every unit, the set `getAllOwners` gives, and nothing else. A unit or org key
@@ -327,21 +334,47 @@ keys and none is needed.
 **Who writes rows, under which keys.** Two producers write today:
 
 - `Ingest`, for a producer outside the service holding the `user_notify`
-  scope. Without `recipient` it writes under every live subscriber of the
-  document, and nothing when there is none; with one it writes under that
+  scope. Without `recipient` it writes under every subject with a live
+  subscription to the document that matches the event, and nothing when
+  there is none; with one it writes under that
   key alone, which may be a user, a unit or an org. The producer never learns
   who was subscribed.
-- Comment writes, under the document's live subscribers and each newly
-  mentioned user, minus the actor (see [Comments](#comments)).
+- Comment writes, under the document's matching subscribers, which include
+  the thread's participants through the thread subscriptions the writes
+  make, and each newly mentioned user, minus the actor (see
+  [Comments](#comments)).
 
 `NotificationFamily` also names `settings`, `inbox` and `messages`, reserved
 for those families when they write rows next to their polls; until then the
 unit and org keys receive rows only from an `Ingest` that names one.
 
-**Subscriptions are resolved at write time.** A subscription is one row per
-subject and document with an expiry, made through `Subscribe`; a document
-event becomes rows under the keys of the document's live subscribers, read
-inside the writing transaction (`listDocumentSubscribers`). Subscriptions only
+**Subscriptions are resolved at write time.** A subscription is a row keyed
+on the tuple `(subject, document_uuid, kind_prefix, ref_uuid, doc_only)`
+with an expiry, made through `Subscribe`, so one subject can hold a broad and
+several narrow subscriptions to the same document side by side. A
+subscription matches an event on its document when all three hold:
+
+- the kind prefix is empty, equals the event's kind, or is a prefix of it
+  that ends on a label boundary: `se.tt.wires` matches `se.tt.wires.created`
+  but not `se.tt.wiresmeta.x`;
+- the ref uuid is the nil uuid, or is among the uuids of the event's refs;
+- `doc_only` is false, or the event has no refs at all (document-only).
+
+Unset is `''`, the nil uuid and `false`, never NULL, and the tuple with all
+three unset is the broad subscription, every event on the document. Why
+subscriptions narrow this way and not on arbitrary uuids is
+[ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md). A document
+event becomes rows under the subjects with a live, matching subscription,
+each once however many of its subscriptions match, read inside the writing
+transaction (`listDocumentSubscribers`, which matches the uuids of every
+ref, mentions included). Subscribing again to an existing tuple refreshes
+it: permanent wins, else the later expiry, so a re-subscribe never shortens
+or ends a subscription; that is an unsubscribe. `Unsubscribe` with
+`document_uuids` removes the broad subscription on each document only, so a
+client that unsubscribes when it closes a document leaves its narrower ones
+in place; its `items` name tuples exactly and remove those. Both go to the
+store's `Unsubscribe` together, which deletes them in one transaction in
+key order, the order a subscribe locks them in. Subscriptions only
 enter the resolution of document events: a row for a recipient or a mention
 lands under that key whatever its subscriptions, and claims need no
 subscription, since the reader already brings them. Only users subscribe;
@@ -349,18 +382,23 @@ units and orgs cannot. Expiry stops new rows for that subscriber and
 document; rows already written stay until retention, and the cleaner deletes
 the expired subscription. How long a subscription lives, and when a client
 makes one, is the client's policy: the service stores the item's TTL, until
-time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given.
+time or permanent flag, and `SUBSCRIPTION_TTL` (24 h) when none is given. The
+only subscriptions the service makes itself are the thread subscriptions of
+comment writes, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
 
 **The write path.** `insertNotifications` is the feed's one writer, called by
 `Ingest` through `InsertNotifications` in a transaction of its own and by the
-comment store inside the comment's transaction. In that transaction it
-drops the keys that already have a row for the event, takes the remaining
-keys' sequence rows in sorted order, stamps `created` once, inserts one row
-per key with `ON CONFLICT DO NOTHING` on `(key, event_uuid)`, and queues
+comment store inside the comment's transaction, once per write with all of
+the write's events, each with its own keys. In that transaction it drops,
+per event, the keys that already have a row for that event, walks the union
+of the remaining keys in sorted order and takes an id from each key's
+sequence row for every event that addresses the key, in the caller's order,
+stamps `created` once, inserts one row per event and key with
+`ON CONFLICT DO NOTHING` on `(key, event_uuid)`, and queues
 `pg_notify('notification_update', {key, id})` per row. **The sequence rows
-are the last locks the transaction takes, in sorted key order**, so two
-writers with overlapping keys cannot deadlock and a writer's own data rows
-are locked before. **The row is always written: whether anyone is connected
+are the last locks the transaction takes, each locked once, in sorted key
+order**, so two writers with overlapping keys cannot deadlock and a writer's
+own data rows are locked before. **The row is always written: whether anyone is connected
 is never a branch**, since a write cannot know, and across pods could not
 know at all. A repeated `event_uuid` writes nothing new under a key that has
 it, which is what makes a retried `Ingest` safe. Rows written are counted in
@@ -400,7 +438,8 @@ are listed by `updated`. Why access, ids and deletes have this shape is
 [ADR-0002](adr/0002-comment-access-follows-the-repository-document.md).
 
 **A comment write locks at most one comment row, then the thread row, then
-only the feed's sequence rows.** `CreateComment` locks the thread with
+writes the thread subscriptions, then locks only the feed's sequence rows.**
+`CreateComment` locks the thread with
 `SELECT ... FOR UPDATE`, the only data row lock a post takes; when the
 thread does not exist yet it inserts it with `ON CONFLICT DO NOTHING` and
 locks it after, so two clients racing to create one thread both succeed and
@@ -418,13 +457,15 @@ author's or, with a flag the handler sets from `doc_admin`, anyone's, and
 deleting a deleted comment is a no-op. A delete keeps the row and its
 payload, but no read returns the payload or the mentions of a deleted
 comment. `ResolveThread` and `ReopenThread` lock the thread; resolving a
-resolved thread and reopening an open one change nothing. Every write that
+resolved thread and reopening an open one change nothing. A post or an edit
+then upserts its thread subscriptions (below), plain row writes in subject
+order that the fan-out never contends with. Every write that
 changes something then writes its feed rows (below), whose sequence rows are
 taken last, in sorted key order, after the thread lock, as the eventlog rule
 requires; a comment log, if one is added, takes its counter there too.
 `TestConcurrentCommentThreadCreate` and `TestConcurrentCommentPosts` guard
 the comment and thread part of the order, `TestConcurrentNotificationFanOut`
-the sorted sequence rows.
+and `TestConcurrentCommentReopenFanOut` the sorted sequence rows.
 
 `mentioned` is derived in the store from the payload, the `uri` of every
 `rel: mention` link in the content blocks, deduplicated and sorted, and
@@ -438,7 +479,7 @@ After the comment and thread rows, the store resolves the keys and calls the
 feed's fan-out, `insertNotifications`, inside the same transaction, so the
 rows commit with the comment or not at all, and counts them in
 `elephant_user_notifications_written_total{family="comments"}` after commit
-(`writeCommentEvent`, `internal/comments_store.go`). The kinds:
+(`writeCommentEvents`, `internal/comments_store.go`). The kinds:
 
 | Write | Kind | Refs |
 |---|---|---|
@@ -454,29 +495,69 @@ rows commit with the comment or not at all, and counts them in
   comment and the reopen, and writes two events in the one transaction:
   `created`, then `reopened` with its own `event_uuid`, so a client that
   follows thread state reads the reopen by its kind, as it would an explicit
-  `ReopenThread`. The document's subscribers are read once for both events,
-  and `created` goes first because its keys are then a superset of the
-  reopen's, so the second fan-out takes no sequence row the first did not
-  and the sorted lock order holds, even when a subscription commits between
-  the two; under each key the `created` row has the lower id. A repeated post, a repeated delete and a resolve or reopen that
-  changes nothing write no event.
-- **Keys** (`commentEventKeys`): the document's live subscribers, plus each
+  `ReopenThread`. The two events match different subscriptions, since kind
+  and refs differ, so their key sets differ: both are resolved before any
+  sequence row is locked, and both go to the fan-out in one call, which
+  locks the union of their sequence rows in sorted order, so the sorted lock
+  order holds across the two events and a subscription committed while the
+  post waits is in neither; under each key the `created` row has the lower
+  id. A repeated post, a repeated delete and a
+  resolve or reopen that changes nothing write no event.
+- **Keys** (`commentEventKeys`): the document's subscribers whose
+  subscriptions match the event, plus each
   newly mentioned user, minus the actor, who never gets a row for their own
-  change. A reader who is both subscribed and mentioned gets one row, since
-  the event is written once under the union of the keys. Newly mentioned is
+  change. A reader who is both subscribed and mentioned, or subscribed to
+  both the document and the thread, gets one row, since the event is
+  written once under the union of the keys. Newly mentioned is
   every mention of a new comment and, on an edit, the mentions the old
   payload did not have; deletes, resolves and reopens address subscribers
   only. Only user uris (`isUserURI`) count as mentioned users here; a
   mention of anything else stays in the comment and reaches no key. Thread
-  participants (its creator, its authors, everyone mentioned in it) are not
-  keys yet; adding them means reading them once per write, next to the
-  subscribers, and passing them to `commentEventKeys`.
+  participants need no keys of their own: they are subscribers, through the
+  thread subscriptions below, and the event's `thread` ref matches them.
 - **The event.** `document_uuid` is the thread's document. `document_type`
   is empty: threads do not store their document's type and `CreateComment`
   does not carry it. The actor is the caller's subject. A `mention` ref
-  carries the user uri in `uuid`, which is a string on the wire, so a reader
-  finds its own uri there; the refs name only the users the write mentions
-  newly. No meta.
+  carries the user's uri in `uri`, so a reader finds its own uri there, and
+  in `uuid` the uuidv5 of that uri in the URL namespace
+  (`uuid.NewSHA1(uuid.NameSpaceURL, []byte(uri))`, `referenceUUIDForURI`),
+  which a client can derive from any uri it knows; the refs name only the
+  users the write mentions newly. A subscription whose ref uuid is a user's
+  uuidv5 therefore matches that user's mention events on the document, which
+  is harmless and not supported. No meta.
+
+**Comment writes subscribe their participants to the thread.** A post
+subscribes its author and the users it mentions, an edit refreshes the
+author and subscribes the newly mentioned, each with a thread subscription:
+the document, no kind prefix, the thread's uuid as the ref, not
+document-only, which matches every event carrying the thread's ref
+(`subscribeToThread`). A delete, a resolve, a reopen and a retried post
+subscribe nobody. Only user uris are subscribed, and a mentioned user without
+a document access check, as for a self-subscribe, since the rows carry
+references only. A thread subscription expires `THREAD_SUBSCRIPTION_TTL`
+(14 days) after the subject's latest post, edit or mention in the thread; the
+refresh rule of [The notification feed](#the-notification-feed) means a
+permanent or longer subscription to the same tuple is never shortened, and
+the service never makes one permanent. The upserts run
+in the write's transaction after the thread row and before the keys are
+resolved, so the author's own subscription exists at resolution and the
+actor is removed from the keys as before. The cleaner's sweep skips a
+subscription row a write is refreshing and gets it next round; it never
+waits on a comment write, so the two cannot deadlock (see
+[Retention cleaner](#retention-cleaner)).
+
+What follows from that:
+
+- An explicit unsubscribe from the thread holds only until they next post,
+  edit a comment or are mentioned in it. There is no mute.
+- A mention always reaches its user for that one event through the key,
+  subscribed or not; the subscription only decides whether they hear the
+  replies.
+- The thread's creator needs nothing of their own: posting the first
+  comment subscribes them as its author.
+- A resolve or a document deletion does not end the subscriptions; the TTL
+  does. Why a TTL rather than permanent rows is
+  [ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md).
 
 The handlers (`internal/comments_service.go`) check access before they
 touch the store: the document a thread is on decides who may read and write
@@ -594,7 +675,12 @@ the lock is acquired**, then a ticker fires every `CLEANUP_INTERVAL` (default
 `notification_subscription` rows and `notification` rows older than
 `NOTIFICATION_RETENTION` (180 days). The two feed steps delete 1000 rows a
 statement until a statement deletes fewer, so a backlog never holds one long
-transaction. Sweeping on acquisition is what
+transaction. The subscription delete picks its batch with `FOR UPDATE SKIP
+LOCKED`, so it never waits on a row a writer is refreshing: it skips the row,
+and the next sweep deletes it if it is still expired then. It repeats its
+expiry test outside the subquery that picks the batch all the same, since
+Postgres re-checks only the outer conditions on a row that changed under the
+delete. Sweeping on acquisition is what
 makes the interval a ceiling rather than a minimum: a lock that changes hands
 on every deploy would otherwise restart the countdown each time and never
 reach a tick. A failed sweep is logged and left for the next tick without
@@ -782,9 +868,9 @@ The `NotificationsService` RPCs and what they need beyond the scope:
 
 | RPC | Needs | Answers |
 |---|---|---|
-| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored |
-| `Unsubscribe` | for another user, write on every document in the request | nothing |
-| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions |
+| `Subscribe` | for another user, write on every document in the request | the subscriptions as stored, each with its kind prefix, ref uuid and `doc_only` |
+| `Unsubscribe` | for another user, write on every document named by `document_uuids` or `items` | nothing |
+| `ListSubscriptions` | for another user, `doc_admin` | the user's live subscriptions, ordered by document, kind prefix, ref uuid and `doc_only` |
 | `ListNotifications` | nothing | rows under the caller's sub, org and units, newest first |
 | `Stream` | nothing | a stream: rows after the caller's cursors, then live rows and keepalives |
 | `Ingest` | nothing | nothing, so a producer never learns who was subscribed |
@@ -799,25 +885,41 @@ refusal fails the whole call with `permission_denied` before anything is
 written; an unknown document is `not_found`. A subscription item's lifetime is
 a positive `ttl_seconds`, an `until` in the future, `permanent`, or none for
 `SUBSCRIPTION_TTL`; `expires` is RFC3339 with fractional seconds, empty for a
-permanent subscription. `ListNotifications` takes `limit` 0 as 50 and caps it
+permanent subscription. An item narrows with `kind_prefix` (reverse domain
+notation, at least two labels, checked by `checkReverseDomainNotation`),
+`ref_uuid` and `doc_only`, matched by the rule in
+[The notification feed](#the-notification-feed); an unset ref uuid is
+answered as an empty `ref_uuid`. A `ref_uuid` together with `doc_only` would
+match nothing and is refused: the document itself and one thread are two
+items. `Unsubscribe` takes `document_uuids`, which removes each document's
+broad subscription, and `items`, `SubscriptionSelector`s naming the same
+four fields and validated like subscribe items, which remove exactly the
+tuples they name; one of the two is required, and with both the union is
+removed in one transaction. `ListNotifications` takes `limit` 0 as 50 and caps it
 at 200, and pages on `created` alone: the next page is the rows created
 strictly before the last row's `created`, so a page that ends inside a group
 of rows sharing one timestamp, one event under several of the caller's keys,
 skips the rest of the group. The stream is what replays exactly. `Ingest`
-without `recipient` writes a row under every live subscriber of the document,
-and nothing when there is none; with one it writes under that key only. An
+without `recipient` writes a row under every subject with a live subscription
+matching the event, and nothing when there is none; with one it writes under that key only. An
 empty `actor` is the caller. A repeated `event_uuid` writes nothing new under a
 key that already has it.
 
 - `invalid_argument`: a missing or malformed uuid (`items.N.document_uuid`,
-  `document_uuids.N`, `document_uuid`, `event_uuid`, `refs.N.uuid`); an empty
-  `items` or `document_uuids`; a `user` that is not a `core://user/`,
+  `items.N.ref_uuid`, `document_uuids.N`, `document_uuid`, `event_uuid`,
+  `refs.N.uuid`); an empty `items` on `Subscribe`; neither `document_uuids`
+  nor `items` on `Unsubscribe` (named `document_uuids`); a `kind_prefix` that
+  is not reverse domain notation with at least two labels
+  (`items.N.kind_prefix`); a `ref_uuid` together with `doc_only`
+  (`items.N.doc_only`); a `user` that is not a `core://user/`,
   `core://application/` or `keycloak://user/` uri with an id; a
   `ttl_seconds` that is not positive; an `until` that is malformed or not in
   the future; a negative `limit`; a malformed `before`; a missing `kind`, or one
   that is not reverse domain notation; a `recipient` that is not a user uri in
   one of those three forms, a `core://unit/` or a `core://org/` uri; a ref
-  without `rel`; a negative `replay_window_seconds`.
+  without `rel`; a ref with the nil uuid (`refs.N.uuid`), which refers to
+  nothing; a ref with a `uri` (`refs.N.uri`), which only the service
+  sets; a negative `replay_window_seconds`.
 - `permission_denied`: a missing scope; another user's subscriptions without
   the document permission or `doc_admin`.
 - `not_found`: a document the repository does not know, for another user's

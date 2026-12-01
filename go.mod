@@ -10,7 +10,7 @@ require (
 	github.com/jellydator/ttlcache/v3 v3.4.1
 	github.com/joho/godotenv v1.5.1
 	github.com/prometheus/client_golang v1.25.0
-	github.com/ttab/elephant-api v0.32.1
+	github.com/ttab/elephant-api v0.33.0
 	github.com/ttab/elephantine v0.33.0
 	github.com/ttab/eltest v0.5.0
 	github.com/ttab/mage v0.17.0

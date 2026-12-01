@@ -64,4 +64,6 @@ builder can call it unchanged.
 - Kept open, each its own later decision: thread participants as keys of a
   comment event; narrower subscriptions than a whole document; read state on
   feed rows; the settings, inbox and system message families writing rows
-  next to their polls; an outbox and builder.
+  next to their polls; an outbox and builder. Thread participants and
+  narrower subscriptions are decided in
+  [ADR-0004](0004-subscriptions-narrow-on-the-document.md).

@@ -123,7 +123,10 @@ it.
   subscribers.
 - `elephant_user_cleaner_deletions_total{item}`: rows the retention cleaner
   deleted, `item="subscription"` for expired subscriptions and
-  `item="notification"` for feed rows past `NOTIFICATION_RETENTION`. It moves
+  `item="notification"` for feed rows past `NOTIFICATION_RETENTION`. Most
+  expired subscriptions are the thread subscriptions comment writes make, so
+  `subscription` follows the comment volume of `THREAD_SUBSCRIPTION_TTL`
+  earlier. It moves
   once per sweep on the replica holding the `cleaner` lock. Flat for longer
   than the cleanup interval while rows are written means the cleaner is not
   running; read it with `pg_job_lock_held{name="cleaner"}`.

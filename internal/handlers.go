@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -17,22 +18,41 @@ import (
 	"github.com/ttab/revisor"
 )
 
-// reverseDomainPattern is the elephant client's plugin id rule: lowercase
-// ASCII labels that start with a letter and may contain digits and hyphens,
-// at least three of them joined by single dots.
-var reverseDomainPattern = regexp.MustCompile(
-	`^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*){2,}$`)
+// reverseDomainLabelPattern is one label of the elephant client's plugin
+// id rule: lowercase ASCII that starts with a letter and may contain digits
+// and hyphens.
+var reverseDomainLabelPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+const (
+	// kindMinLabels is how many labels a kind has at least, as in
+	// "com.example.review".
+	kindMinLabels = 3
+	// kindPrefixMinLabels is how many labels a subscription's kind
+	// prefix has at least, as in "se.tt".
+	kindPrefixMinLabels = 2
+)
 
 // checkReverseDomainNotation checks that a name is in reverse domain
-// notation, such as "se.ecms.user.comments.factcheck". It checks the shape
-// only, never a prefix or a length. The error reads as the continuation of
-// the argument's name.
-func checkReverseDomainNotation(name string) error {
-	if !reverseDomainPattern.MatchString(name) {
+// notation with at least minLabels labels joined by single dots, such as
+// "se.ecms.user.comments.factcheck". It checks the shape only, never a
+// prefix or a length. The error reads as the continuation of the
+// argument's name.
+func checkReverseDomainNotation(name string, minLabels int) error {
+	labels := strings.Split(name, ".")
+
+	valid := len(labels) >= minLabels
+
+	for _, label := range labels {
+		if !reverseDomainLabelPattern.MatchString(label) {
+			valid = false
+		}
+	}
+
+	if !valid {
 		return fmt.Errorf(
 			"%q is not in reverse domain notation: lowercase labels "+
-				"that start with a letter, at least three joined by dots",
-			name)
+				"that start with a letter, at least %d joined by dots",
+			name, minLabels)
 	}
 
 	return nil

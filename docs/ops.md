@@ -217,6 +217,14 @@ recipient's ids keep counting up after their old messages are gone. Consumers sh
 feed steps count what they delete in
 `elephant_user_cleaner_deletions_total{item}`.
 
+Comment writes make thread subscriptions, one per author and mentioned user
+per thread (flow 5), so `notification_subscription` grows with comment
+traffic and shrinks only as they expire after `THREAD_SUBSCRIPTION_TTL`. The
+subscription deletions in `elephant_user_cleaner_deletions_total{item}`
+should follow the comment volume about that long later, and
+`ListSubscriptions` for a heavy commenter shows whether the growth stays
+bounded.
+
 ### 5. A comment write
 
 ```
@@ -231,7 +239,8 @@ editor ── CreateComment(uuid, thread_uuid, document_uuid, payload) ──►
                           │     missing: INSERT ... ON CONFLICT DO NOTHING, lock again
                           │   INSERT comment ON CONFLICT DO NOTHING             ← retry? answer it
                           │   bump thread updated (reopen if resolved)
-                          │   keys: document subscribers + mentions - actor
+                          │   upsert thread subscriptions: author + mentions     ← row writes, subject order
+                          │   keys per event: matching subscribers + mentions - actor
                           │   insertNotifications, created (then reopened)      ← sequence rows, sorted, last
                           │ COMMIT                                              ← feed rows commit with it
                           ▼
@@ -244,12 +253,20 @@ is a slow comments API. Posts to one thread serialise on its row, which is
 microseconds. Nothing is retained or swept: comments and deleted comments stay
 until something else removes them.
 
+A post subscribes its author and the users it mentions to the thread for
+`THREAD_SUBSCRIPTION_TTL` (`--thread-subscription-ttl`, 14 days), refreshed
+on every later post or mention; an edit refreshes its author and subscribes
+the newly mentioned. An explicit unsubscribe from the thread therefore holds
+until they next post, edit a comment or are mentioned. The cleaner skips a subscription row a post is refreshing and
+gets it on its next sweep; the cleaner never waits on a post, so the two
+cannot deadlock.
+
 ### 6. An ingested event, and the stream that delivers it
 
 ```
 producer (user_notify) ── Ingest(document_uuid, kind, event_uuid, recipient?) ──► replica A
                           │ recipient set? keys = [recipient]
-                          │ else keys = live subscribers of the document         ← may be none: nothing written
+                          │ else keys = live subscribers matching kind and refs  ← may be none: nothing written
                           │ BEGIN
                           │   drop keys that already have event_uuid             ← retry? nothing new
                           │   upsert notification_sequence per key, sorted       ← row locks, last
@@ -292,7 +309,7 @@ Everything is in Postgres and Postgres is authoritative for all of it.
 | `notification` | the feed: one row per event and key (user, unit or org uri), unique `(key, event_uuid)` | ids per key from `notification_sequence`; retention `NOTIFICATION_RETENTION` (180 days) |
 | `notification_sequence` | per-key id counters for `notification` | never cleaned |
 | `notification_cursor` | a subject's delivered position per key | moves forward only; set to the key's last sequence id when a unit or org key is first streamed; rows for keys a token no longer carries are left |
-| `notification_subscription` | a subject's interest in a document, `expires_at` null for permanent | expired rows deleted by the cleaner |
+| `notification_subscription` | a subject's interest in a document, keyed on subject, document, kind prefix, ref uuid and `doc_only`; `expires_at` null for permanent | expired rows deleted by the cleaner; comment writes add thread subscriptions |
 | `document_schema`, `config_generation`, `config_generation_schema`, `deprecation` | schema configuration | exactly one generation is active |
 | `job_lock` | the cleaner lock | rows are transient |
 | `schema_version` | tern's migration marker | |
@@ -368,6 +385,23 @@ the four tables, and every notification, subscription and cursor with them.
 DESC)`, which serves `ListNotifications`. It changes no row and no code
 depends on it: run it before or after the deploy, no service window. A
 rollback drops the index.
+
+`schema/009_subscription_dimensions.sql` (v1.11.0) adds the `kind_prefix`,
+`ref_uuid` and `doc_only` columns to `notification_subscription` and widens
+its primary key to them. The defaults keep every existing row a broad
+subscription, every event on its document. Run it before the deploy, no
+service window: deployed without it, the subscription RPCs, `Ingest`
+without a recipient and every comment write fail as `internal`. A rollback
+first deletes every narrowed subscription, since the old primary key cannot
+hold two rows for one subject and document, then restores the key and drops
+the columns. A build older than this release cannot subscribe once 009 has
+run, since its upsert targets the old primary key, which matters only where
+a feed build was already running.
+
+A local development database written by a pre-release build of the feed may
+hold mention refs with the user uri in `uuid`, which the service refuses to
+read; recreate it (`mage sql:dropDB && mage sql:db && mage sql:migrate`)
+rather than expect the service to read them.
 
 The `job_lock` table is elephantine's; `schema/vendor.json` declares that and
 `001_messages.sql` asserts it created the table by hand
@@ -610,8 +644,11 @@ send; read the log for the handler's error.
 
 Work from the write back. A producer that is refused never writes:
 `Ingest` without `user_notify` is `permission_denied`. An `Ingest` for a
-document with no live subscriber writes nothing and still succeeds, so an
-expired subscription looks exactly like a producer that sent nothing. The
+document with no live, matching subscriber writes nothing and still
+succeeds, so an expired subscription, or a narrowed one the event does not
+match (another kind prefix, a ref on an event to a document-only
+subscription), looks exactly like a producer that sent nothing. The rule is
+under [The notification feed](architecture.md#the-notification-feed). The
 actor of a comment write never gets a row for their own change. If the row
 exists, it reached the list; a row the stream did not push is the LISTEN
 connection, below.
@@ -620,8 +657,8 @@ Signal: `elephant_user_notifications_written_total{family}` for the producer;
 `rpc_protocol_responses_total{method="Ingest"}` by `code` and `client_id`;
 `ListSubscriptions` for the user, with a `doc_admin` token for someone else.
 
-Action: check the subscription exists and has not expired, then that the
-producer's client holds `user_notify`.
+Action: check the subscription exists, has not expired and matches the
+event's kind and refs, then that the producer's client holds `user_notify`.
 
 ### Notifications show in the list but never arrive live
 
@@ -756,9 +793,13 @@ unauthenticated and internal only.
   synchronous registration call on elephantine's fan-out, whose `Listen`
   registers and then blocks, so that the stream can register before the
   replay. Not done yet.
-- **Thread participants get nothing.** A comment write reaches the
-  document's subscribers and the users it newly mentions; a thread's creator
-  and earlier authors get a row only if they are subscribed to the document.
+- **No mute.** Unsubscribing from a thread holds only until the user posts
+  or is mentioned there again, which subscribes them anew; there is no way
+  to decline a thread or a document for good.
+- **One event cannot reach both a ref subscriber and a document-only
+  subscriber.** Any ref makes an event miss document-only
+  subscriptions, so a producer picks one audience per event; see
+  [ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md).
 - **Unit and org keys are nearly empty.** Settings, inbox and system messages
   write no feed rows yet; the only unit or org rows come from an `Ingest`
   that names the key.

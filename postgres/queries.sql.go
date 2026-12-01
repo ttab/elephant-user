@@ -101,12 +101,14 @@ func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) 
 
 const deleteExpiredSubscriptions = `-- name: DeleteExpiredSubscriptions :execrows
 DELETE FROM notification_subscription
-WHERE (subject, document_uuid) IN (
-      SELECT s.subject, s.document_uuid
+WHERE (subject, document_uuid, kind_prefix, ref_uuid, doc_only) IN (
+      SELECT s.subject, s.document_uuid, s.kind_prefix, s.ref_uuid, s.doc_only
       FROM notification_subscription AS s
       WHERE s.expires_at <= $1
       LIMIT $2::bigint
+      FOR UPDATE SKIP LOCKED
 )
+      AND expires_at <= $1
 `
 
 type DeleteExpiredSubscriptionsParams struct {
@@ -186,19 +188,31 @@ func (q *Queries) DeleteProperty(ctx context.Context, arg DeletePropertyParams) 
 	return column_1, err
 }
 
-const deleteSubscriptions = `-- name: DeleteSubscriptions :execrows
+const deleteSubscription = `-- name: DeleteSubscription :execrows
 DELETE FROM notification_subscription
 WHERE subject = $1
-      AND document_uuid = ANY($2::uuid[])
+      AND document_uuid = $2
+      AND kind_prefix = $3
+      AND ref_uuid = $4
+      AND doc_only = $5
 `
 
-type DeleteSubscriptionsParams struct {
-	Subject       string
-	DocumentUuids []uuid.UUID
+type DeleteSubscriptionParams struct {
+	Subject      string
+	DocumentUuid uuid.UUID
+	KindPrefix   string
+	RefUuid      uuid.UUID
+	DocOnly      bool
 }
 
-func (q *Queries) DeleteSubscriptions(ctx context.Context, arg DeleteSubscriptionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSubscriptions, arg.Subject, arg.DocumentUuids)
+func (q *Queries) DeleteSubscription(ctx context.Context, arg DeleteSubscriptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSubscription,
+		arg.Subject,
+		arg.DocumentUuid,
+		arg.KindPrefix,
+		arg.RefUuid,
+		arg.DocOnly,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -1340,31 +1354,45 @@ func (q *Queries) ListConfigGenerations(ctx context.Context, arg ListConfigGener
 	return items, nil
 }
 
-const listDocumentSubscriptions = `-- name: ListDocumentSubscriptions :many
-SELECT subject, document_uuid, expires_at
+const listDocumentSubscribers = `-- name: ListDocumentSubscribers :many
+SELECT DISTINCT subject
 FROM notification_subscription
 WHERE document_uuid = $1
       AND (expires_at IS NULL OR expires_at > $2)
+      AND (kind_prefix = ''
+           OR kind_prefix = $3::text
+           OR starts_with($3::text, kind_prefix || '.'))
+      AND (ref_uuid = '00000000-0000-0000-0000-000000000000'
+           OR ref_uuid = ANY($4::uuid[]))
+      AND (NOT doc_only OR cardinality($4::uuid[]) = 0)
+ORDER BY subject
 `
 
-type ListDocumentSubscriptionsParams struct {
+type ListDocumentSubscribersParams struct {
 	DocumentUuid uuid.UUID
 	Now          pgtype.Timestamptz
+	Kind         string
+	Refs         []uuid.UUID
 }
 
-func (q *Queries) ListDocumentSubscriptions(ctx context.Context, arg ListDocumentSubscriptionsParams) ([]NotificationSubscription, error) {
-	rows, err := q.db.Query(ctx, listDocumentSubscriptions, arg.DocumentUuid, arg.Now)
+func (q *Queries) ListDocumentSubscribers(ctx context.Context, arg ListDocumentSubscribersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listDocumentSubscribers,
+		arg.DocumentUuid,
+		arg.Now,
+		arg.Kind,
+		arg.Refs,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationSubscription
+	var items []string
 	for rows.Next() {
-		var i NotificationSubscription
-		if err := rows.Scan(&i.Subject, &i.DocumentUuid, &i.ExpiresAt); err != nil {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1848,11 +1876,11 @@ func (q *Queries) ListNotifiedKeys(ctx context.Context, arg ListNotifiedKeysPara
 }
 
 const listSubscriptions = `-- name: ListSubscriptions :many
-SELECT subject, document_uuid, expires_at
+SELECT subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at
 FROM notification_subscription
 WHERE subject = $1
       AND (expires_at IS NULL OR expires_at > $2)
-ORDER BY document_uuid
+ORDER BY document_uuid, kind_prefix, ref_uuid, doc_only
 `
 
 type ListSubscriptionsParams struct {
@@ -1860,16 +1888,32 @@ type ListSubscriptionsParams struct {
 	Now     pgtype.Timestamptz
 }
 
-func (q *Queries) ListSubscriptions(ctx context.Context, arg ListSubscriptionsParams) ([]NotificationSubscription, error) {
+type ListSubscriptionsRow struct {
+	Subject      string
+	DocumentUuid uuid.UUID
+	KindPrefix   string
+	RefUuid      uuid.UUID
+	DocOnly      bool
+	ExpiresAt    pgtype.Timestamptz
+}
+
+func (q *Queries) ListSubscriptions(ctx context.Context, arg ListSubscriptionsParams) ([]ListSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptions, arg.Subject, arg.Now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationSubscription
+	var items []ListSubscriptionsRow
 	for rows.Next() {
-		var i NotificationSubscription
-		if err := rows.Scan(&i.Subject, &i.DocumentUuid, &i.ExpiresAt); err != nil {
+		var i ListSubscriptionsRow
+		if err := rows.Scan(
+			&i.Subject,
+			&i.DocumentUuid,
+			&i.KindPrefix,
+			&i.RefUuid,
+			&i.DocOnly,
+			&i.ExpiresAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2152,25 +2196,58 @@ func (q *Queries) UpsertProperty(ctx context.Context, arg UpsertPropertyParams) 
 	return err
 }
 
-const upsertSubscription = `-- name: UpsertSubscription :exec
+const upsertSubscription = `-- name: UpsertSubscription :one
 INSERT INTO notification_subscription (
-      subject, document_uuid, expires_at
+      subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at
 ) VALUES (
-      $1, $2, $3
+      $1, $2, $3, $4, $5, $6
 )
-ON CONFLICT (subject, document_uuid) DO UPDATE
-SET expires_at = EXCLUDED.expires_at
+ON CONFLICT (subject, document_uuid, kind_prefix, ref_uuid, doc_only) DO UPDATE
+SET expires_at = CASE
+      WHEN notification_subscription.expires_at IS NULL
+           OR EXCLUDED.expires_at IS NULL THEN NULL
+      ELSE GREATEST(notification_subscription.expires_at, EXCLUDED.expires_at)
+    END
+RETURNING subject, document_uuid, kind_prefix, ref_uuid, doc_only, expires_at
 `
 
 type UpsertSubscriptionParams struct {
 	Subject      string
 	DocumentUuid uuid.UUID
+	KindPrefix   string
+	RefUuid      uuid.UUID
+	DocOnly      bool
 	ExpiresAt    pgtype.Timestamptz
 }
 
-func (q *Queries) UpsertSubscription(ctx context.Context, arg UpsertSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, upsertSubscription, arg.Subject, arg.DocumentUuid, arg.ExpiresAt)
-	return err
+type UpsertSubscriptionRow struct {
+	Subject      string
+	DocumentUuid uuid.UUID
+	KindPrefix   string
+	RefUuid      uuid.UUID
+	DocOnly      bool
+	ExpiresAt    pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertSubscription(ctx context.Context, arg UpsertSubscriptionParams) (UpsertSubscriptionRow, error) {
+	row := q.db.QueryRow(ctx, upsertSubscription,
+		arg.Subject,
+		arg.DocumentUuid,
+		arg.KindPrefix,
+		arg.RefUuid,
+		arg.DocOnly,
+		arg.ExpiresAt,
+	)
+	var i UpsertSubscriptionRow
+	err := row.Scan(
+		&i.Subject,
+		&i.DocumentUuid,
+		&i.KindPrefix,
+		&i.RefUuid,
+		&i.DocOnly,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const upsertUser = `-- name: UpsertUser :exec

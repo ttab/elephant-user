@@ -200,7 +200,7 @@ func (s *CommentsService) CreateComment(
 	// Checked on an existing thread too, where the kind is otherwise
 	// ignored, so that a caller sending a bad kind is always told.
 	if req.Kind != "" {
-		err = checkReverseDomainNotation(req.Kind)
+		err = checkReverseDomainNotation(req.Kind, kindMinLabels)
 		if err != nil {
 			return nil, rpc.InvalidArgument("kind", err.Error())
 		}

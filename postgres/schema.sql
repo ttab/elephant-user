@@ -308,7 +308,10 @@ CREATE TABLE public.notification_sequence (
 CREATE TABLE public.notification_subscription (
     subject text NOT NULL,
     document_uuid uuid NOT NULL,
-    expires_at timestamp with time zone
+    expires_at timestamp with time zone,
+    kind_prefix text DEFAULT ''::text NOT NULL,
+    ref_uuid uuid DEFAULT '00000000-0000-0000-0000-000000000000'::uuid NOT NULL,
+    doc_only boolean DEFAULT false NOT NULL
 );
 
 
@@ -513,7 +516,7 @@ ALTER TABLE ONLY public.notification_sequence
 --
 
 ALTER TABLE ONLY public.notification_subscription
-    ADD CONSTRAINT notification_subscription_pkey PRIMARY KEY (subject, document_uuid);
+    ADD CONSTRAINT notification_subscription_pkey PRIMARY KEY (subject, document_uuid, kind_prefix, ref_uuid, doc_only);
 
 
 --

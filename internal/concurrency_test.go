@@ -855,6 +855,177 @@ func TestConcurrentCommentReopenSubscribe(t *testing.T) {
 		kinds)
 }
 
+// TestConcurrentCommentReopenFanOut verifies that a post reopening a
+// resolved thread, whose created and reopened events address different key
+// sets, locks the sequence rows of both in one sorted pass. The created
+// event alone addresses a subscriber to the created kind, the reopened event
+// alone a subscriber to the reopened kind whose key sorts below it, and the
+// thread's starter is addressed by both. Written one event at a time, the
+// post would lock the created-only key before the lower reopened-only key
+// and deadlock with a feed writer addressing both, which locks them sorted.
+// The interleaving is forced: the post is held on the starter's sequence row
+// from outside while the feed writer starts and queues behind it.
+func TestConcurrentCommentReopenFanOut(t *testing.T) {
+	eu := startElephantUser(t)
+	ctx := t.Context()
+
+	const (
+		reopenedOnly = "core://user/a-reopened"
+		createdOnly  = "core://user/m-created"
+		starter      = "core://user/s-starter"
+		poster       = "core://user/poster"
+	)
+
+	docUUID := uuid.New()
+	threadUUID := uuid.New()
+
+	payload := func(title string) []byte {
+		data, err := json.Marshal(&newsdoc.Document{
+			Uuid:  uuid.NewString(),
+			Type:  "core/comment",
+			Title: title,
+		})
+		test.Mustf(t, err, "marshal payload")
+
+		return data
+	}
+
+	subscribe := func(subject string, kindPrefix string) {
+		_, err := eu.Store.Subscribe(ctx, subject, []internal.SubscriptionItem{
+			{DocumentUUID: docUUID, KindPrefix: kindPrefix, Permanent: true},
+		})
+		test.Mustf(t, err, "subscribe %s", subject)
+	}
+
+	subscribe(reopenedOnly, internal.CommentEventKindReopened)
+	subscribe(createdOnly, internal.CommentEventKindCreated)
+
+	ingest := func(keys ...string) error {
+		_, err := eu.Store.InsertNotifications(ctx,
+			internal.NotificationSourceEvent{
+				Family:       internal.NotificationFamilyIngest,
+				Kind:         "se.ecms.local.test.updated",
+				DocumentUUID: docUUID,
+				DocumentType: "core/article",
+				Actor:        "core://application/producer",
+				EventUUID:    uuid.New(),
+			}, keys)
+		if err != nil {
+			return fmt.Errorf("insert notifications: %w", err)
+		}
+
+		return nil
+	}
+
+	// Give every key a sequence row, so that the outside lock holds one.
+	err := ingest(reopenedOnly, createdOnly, starter)
+	test.Mustf(t, err, "seed the sequence rows")
+
+	_, _, err = eu.Store.CreateComment(ctx, internal.Comment{
+		UUID:       uuid.New(),
+		ThreadUUID: threadUUID,
+		Author:     starter,
+		Payload:    payload("Start"),
+	}, docUUID, "")
+	test.Mustf(t, err, "start the thread")
+
+	_, err = eu.Store.ResolveThread(ctx, threadUUID, poster)
+	test.Mustf(t, err, "resolve the thread")
+
+	// Hold the starter's sequence row, the highest key of the post.
+	tx, err := eu.DB.Begin(ctx)
+	test.Mustf(t, err, "begin the lock holder")
+
+	defer func() {
+		err := tx.Rollback(context.Background())
+		if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the lock holder: %v", err)
+		}
+	}()
+
+	_, err = tx.Exec(ctx,
+		"SELECT key FROM notification_sequence WHERE key = $1 FOR UPDATE",
+		starter)
+	test.Mustf(t, err, "lock the starter's sequence row")
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		_, _, err := eu.Store.CreateComment(ctx, internal.Comment{
+			UUID:       uuid.New(),
+			ThreadUUID: threadUUID,
+			Author:     poster,
+			Payload:    payload("Reopen"),
+		}, uuid.Nil, "")
+		if err != nil {
+			t.Errorf("reopening post: %v", err)
+		}
+	})
+
+	// Let the post take the keys below the starter's and queue on it.
+	time.Sleep(200 * time.Millisecond)
+
+	wg.Go(func() {
+		err := ingest(createdOnly, reopenedOnly)
+		if err != nil {
+			t.Errorf("feed writer: %v", err)
+		}
+	})
+
+	// Let the feed writer queue behind the post.
+	time.Sleep(200 * time.Millisecond)
+
+	err = tx.Commit(ctx)
+	test.Mustf(t, err, "release the starter's sequence row")
+
+	wg.Wait()
+
+	if t.Failed() {
+		return
+	}
+
+	kinds := func(key string) []string {
+		rows, err := eu.Store.ListNotificationsAfterID(
+			ctx, key, 0, time.Time{}, 10)
+		test.Mustf(t, err, "list rows under %s", key)
+
+		out := make([]string, len(rows))
+
+		for i, r := range rows {
+			if r.ID != int64(i+1) {
+				t.Fatalf("%s: id %d at index %d, ids are not dense",
+					key, r.ID, i)
+			}
+
+			out[i] = r.Kind
+		}
+
+		return out
+	}
+
+	const ingested = "se.ecms.local.test.updated"
+
+	expectStrings(t, []string{
+		ingested,
+		internal.CommentEventKindReopened,
+		ingested,
+	}, kinds(reopenedOnly), "rows under the reopened-only key")
+
+	expectStrings(t, []string{
+		ingested,
+		internal.CommentEventKindCreated,
+		internal.CommentEventKindCreated,
+		ingested,
+	}, kinds(createdOnly), "rows under the created-only key")
+
+	expectStrings(t, []string{
+		ingested,
+		internal.CommentEventKindResolved,
+		internal.CommentEventKindCreated,
+		internal.CommentEventKindReopened,
+	}, kinds(starter), "rows under the starter, created before reopened")
+}
+
 // TestConcurrentNotificationFanOut verifies that fan-outs to overlapping key
 // sets all succeed and leave every key with dense ids in commit order. Each
 // writer passes its keys in its own order; the fan-out locks them sorted, so

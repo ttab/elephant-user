@@ -37,7 +37,37 @@ func TestCheckReverseDomainNotation(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
-			err := checkReverseDomainNotation(c.Value)
+			err := checkReverseDomainNotation(c.Value, kindMinLabels)
+
+			switch {
+			case c.Valid && err != nil:
+				t.Fatalf("expected %q to be accepted, got %v", c.Value, err)
+			case !c.Valid && err == nil:
+				t.Fatalf("expected %q to be refused", c.Value)
+			}
+		})
+	}
+}
+
+func TestCheckKindPrefixNotation(t *testing.T) {
+	cases := []struct {
+		Name  string
+		Value string
+		Valid bool
+	}{
+		{Name: "two labels", Value: "se.tt", Valid: true},
+		{Name: "three labels", Value: "se.tt.wires", Valid: true},
+		{Name: "a whole kind", Value: "se.ecms.user.comments.created", Valid: true},
+		{Name: "bare word", Value: "tt"},
+		{Name: "trailing dot", Value: "se.tt."},
+		{Name: "empty label", Value: "se..tt"},
+		{Name: "upper case", Value: "se.TT"},
+		{Name: "empty", Value: ""},
+	}
+
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			err := checkReverseDomainNotation(c.Value, kindPrefixMinLabels)
 
 			switch {
 			case c.Valid && err != nil:
