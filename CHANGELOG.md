@@ -108,9 +108,9 @@ Changes:
   [docs/observability.md](docs/observability.md#notification-feed). The first
   stage rollout of the stream should be watched from a browser; see
   [long-lived connections](docs/ops.md#long-lived-connections). (#107)
-- Dependency upgrades: Go to 1.27.4, elephant-api past v0.32.1 to the
-  version carrying `NotificationsService` with the subscription dimensions
-  and `Reference.uri` (`WaitForComments` went in v0.30.0), elephantine to
+- Dependency upgrades: Go to 1.27.4, elephant-api to v0.33.0, which
+  carries `NotificationsService` with the subscription dimensions and
+  `Reference.uri` (`WaitForComments` went in v0.30.0), elephantine to
   v0.33.0, pgx to v5.13.0, connect to v1.21.1 and the Prometheus client to
   v1.25.0. (#106, #112)
 - From elephantine v0.33.0: a token bound to a key (a `cnf` claim) is
