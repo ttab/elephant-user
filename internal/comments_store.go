@@ -56,7 +56,7 @@ func (s *PGStore) CreateComment(
 
 		// The thread row lock is the only data row lock the post
 		// takes; the thread subscription upserts follow it, and the
-		// feed's sequence rows come after those, last. It
+		// feed's sequence rows come after those, last. The lock
 		// serialises posts to one thread, so the timestamp taken after
 		// it orders comments in commit order.
 		row, threadCreated, err := lockOrCreateThread(ctx, q,

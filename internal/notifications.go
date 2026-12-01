@@ -14,8 +14,8 @@ import (
 const DefaultSubscriptionTTL = 24 * time.Hour
 
 // DefaultThreadSubscriptionTTL is how long a thread subscription made by a
-// comment write lives: 14 days from the subject's latest post or mention
-// in the thread.
+// comment write lives: 14 days from the subject's latest post, edit or
+// mention in the thread.
 const DefaultThreadSubscriptionTTL = 14 * 24 * time.Hour
 
 // DefaultNotificationRetention is how long the cleaner keeps feed rows: six
