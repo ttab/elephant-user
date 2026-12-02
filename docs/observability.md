@@ -55,7 +55,7 @@ customer and does not label by org).
   Long-polls answer `200` on timeout as well as on data, so their volume is
   driven by client count, not by writes.
 - `rpc_duration_seconds{service,method,customer}` — histogram. `PollEventLog`,
-  `PollMessages`, `PollInboxMessages` and `GetActiveConfigGeneration` are
+  `PollMessages` and `GetActiveConfigGeneration` are
   long-polls and legitimately sit at their timeouts (30 s; 10 s for
   `GetActiveConfigGeneration`); read their p50 as
   "how often something happened", not as latency. Every other method should

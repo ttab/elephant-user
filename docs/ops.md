@@ -20,9 +20,9 @@ signal that shows each one. It does not explain how the code is built
 One process with three halves that fail independently:
 
 - **The API** — the Twirp and Connect services for settings documents, key-value properties,
-  system messages, inbox messages, comments on repository documents and schema
-  configuration, and the Connect-only notification feed with its long-lived
-  streams, all against Postgres. Stateless; every replica serves everything,
+  system messages, comments on repository documents and schema
+  configuration, and the Connect-only inbox and notification feed, the feed
+  with its long-lived streams, all against Postgres. Stateless; every replica serves everything,
   and an open stream is held by the replica it landed on until it ends.
   The comments RPCs also ask elephant-repository for the caller's permission
   on the document, the one call the service makes to another service; without
@@ -72,7 +72,7 @@ does not need to.
 | Postgres via PgBouncer (`BOUNCER_CONN_STRING`, optional) | all queries when configured | same as above for queries; LISTEN is unaffected because it never goes through the bouncer |
 | OIDC provider (`OIDC_CONFIG`) | discovery document and JWKS at startup, key refresh afterwards | startup fails; a running replica keeps validating with cached keys until a key rotates |
 | elephant-repository (`REPOSITORY_ENDPOINT`, optional) | the caller's permissions on a document, for every `Comments` RPC but `ListMentions` | unset, those RPCs answer `permission_denied`; unreachable, `internal`, counted in `elephant_user_permission_lookups_total{outcome="error"}` |
-| An active config generation with all three usages | validating `UpdateDocument`, `PushInboxMessage`, `CreateComment`, `UpdateComment` | an RPC whose usage has no active schema fails as `internal`; readiness reports `schemas` failing but stays green |
+| An active config generation with all three usages | validating `UpdateDocument`, `SendMessage`, `CreateComment`, `UpdateComment` | an RPC whose usage has no active schema fails as `internal`; readiness reports `schemas` failing but stays green |
 
 Truly required to start: Postgres and the OIDC provider. Truly required to
 serve every RPC: an active config generation and, for the comments RPCs, a
@@ -83,12 +83,13 @@ the lookup counter.
 
 | Port | Default | What is on it |
 |---|---|---|
-| API | `:1080` (`ADDR`) | `POST /twirp/elephant.user.<Service>/<Method>` (Twirp) and `POST /elephant.user.<Service>/<Method>` (Connect, also gRPC) for `Settings`, `Messages`, `Comments`, `Configuration`; Connect only for `NotificationsService` (below); `GET /health/alive`, `GET /version` |
+| API | `:1080` (`ADDR`) | `POST /twirp/elephant.user.<Service>/<Method>` (Twirp) and `POST /elephant.user.<Service>/<Method>` (Connect, also gRPC) for `Settings`, `Messages`, `Comments`, `Configuration`; Connect only for the two v1 services (below); `GET /health/alive`, `GET /version` |
 | API, TLS | `:1443` (`TLS_ADDR`), only when `TLS_CERT_PATH` is set | the same, over TLS |
 | Profile | `:1081` (`PROFILE_ADDR`) | `GET /health/ready`, `GET /metrics`, `/debug/pprof/*`, `/debug/vars`, `/debug/bom` |
 
-`NotificationsService` is served on Connect only, at
-`POST /elephant.user.v1.NotificationsService/<Method>`.
+`NotificationsService` and `InboxService` are served on Connect only, at
+`POST /elephant.user.v1.NotificationsService/<Method>` and
+`POST /elephant.user.v1.InboxService/<Method>`.
 
 The plain listener speaks HTTP/1.1 and HTTP/2. An ingress in front of the
 service has to route both the `/twirp/` prefix and the bare
@@ -157,30 +158,31 @@ to look at in `pg_stat_activity`.
 The notification is a wakeup only. Replica B re-reads before answering, so a
 lost notification costs one 30-second wait and nothing else.
 
-### 2. An inbox push
+### 2. An inbox send
 
 ```
-sender ── PushInboxMessage(recipient, payload) ──► replica
+sender ── InboxService.SendMessage(recipient, payload) ──► replica
                                               │ scope user; unit/org recipient: doc_admin + membership
-                                              │ validate against the messages schema
+                                              │ validate against the inbox schema
                                               │ SELECT id FROM inbox_message WHERE (recipient, uuid)   ← retry? answer that id
                                               │ BEGIN
                                               │   UPDATE sequence_counter ... WHERE name = 'inbox' RETURNING  ← the only lock
                                               │   SELECT ... WHERE (recipient, uuid)                  ← lost a race? answer that id
                                               │   INSERT inbox_message (id, uuid, recipient, payload)
-                                              │   pg_notify('inbox_message_update', {id, recipient})
                                               │ COMMIT
                                               ▼
-                                   every replica: PollInboxMessages handlers whose
-                                   owner set (sub, org, units) contains recipient
+                                   readers list with ListMessages, newest first,
+                                   across their sub, org and units
 ```
 
-Every push serialises on the one counter row, which is what makes the
+Every send serialises on the one counter row, which is what makes the
 `(recipient, uuid)` check race-free and the ids commit-ordered across all
-recipients. A retried push after a lost response is answered with the
-existing message; the same uuid with a different payload is refused. A read
-or delete by one member writes that member's `inbox_message_state` row and
-emits `inbox_state_update`, which no handler consumes yet.
+recipients. A retried send after a lost response is answered with the
+existing message; the same uuid with a different payload is refused. A
+`SetReadState` or `HideMessage` by one member writes that member's
+`inbox_message_state` row on every message with the uuid among the member's
+owners. Nothing wakes a reader: there is no inbox poll and no inbox NOTIFY
+channel.
 
 ### 3. Schema activation
 
@@ -398,6 +400,15 @@ the columns. A build older than this release cannot subscribe once 009 has
 run, since its upsert targets the old primary key, which matters only where
 a feed build was already running.
 
+`schema/010_inbox_usage.sql` (v1.12.0) renames the `messages` value of
+`schema_usage` to `inbox`, in place: every registered schema with that usage
+keeps it under the new name, so every generation, the active one included,
+keeps working and nothing has to be registered again. Run it before the
+deploy; no service window. Between the migration and the deploy the old build
+cannot validate an inbox send, since it asks for usage `messages`, which no
+longer exists; the inbox has no callers, so nothing notices. A rollback
+renames the value back.
+
 A local development database written by a pre-release build of the feed may
 hold mention refs with the user uri in `uuid`, which the service refuses to
 read; recreate it (`mage sql:dropDB && mage sql:db && mage sql:migrate`)
@@ -428,7 +439,7 @@ this service has not taken.
    green with `schemas` reported as failing.
 5. Register and activate the initial generation with a `schema_admin` token:
    `RegisterConfigGeneration` with the three seed schemas
-   `se.ecms.user.settings@v1.1.0`, `se.ecms.user.messages@v1.0.0` and
+   `se.ecms.user.settings@v1.1.0`, `se.ecms.user.inbox@v1.0.0` and
    `se.ecms.user.comments@v1.0.0` (the versions are in
    `EmbeddedConfigSchemas`, the specs are the embedded files in `internal/`)
    and `activate: true`. See
@@ -436,7 +447,7 @@ this service has not taken.
 6. Route traffic.
 
 Out of order: traffic before step 5 means every `UpdateDocument`,
-`PushInboxMessage`, `CreateComment` and `UpdateComment` fails with an internal
+`SendMessage`, `CreateComment` and `UpdateComment` fails with an internal
 error until the generation is active. Nothing is lost, since the writes are
 refused rather than dropped, but the elephant client shows failed saves.
 Without step 3, every comments RPC but `ListMentions` answers
@@ -446,8 +457,8 @@ Without step 3, every comments RPC but `ListMentions` answers
 
 ### Settings saves fail with an internal error, everything else works
 
-`UpdateDocument` and `PushInboxMessage` return `internal` and the log says
-`no active schema for usage "settings"` (or `"messages"`). No generation is
+`UpdateDocument` and `SendMessage` return `internal` and the log says
+`no active schema for usage "settings"` (or `"inbox"`). No generation is
 active, or the active one lacks a usage. `CreateComment` and `UpdateComment`
 fail the same way with `"comments"`. The `schemas` readiness entry requires
 all three usages, so an environment whose active generation predates the
@@ -699,7 +710,7 @@ Action: as for the long-polls under
 **Register and activate the seed schemas.** Needs a token with `schema_admin`.
 The request is a `RegisterConfigGenerationRequest` with the three embedded
 constraint sets as `spec` strings, `usage` set to `SCHEMA_USAGE_SETTINGS`,
-`SCHEMA_USAGE_MESSAGES` and `SCHEMA_USAGE_COMMENTS`, and `activate: true`:
+`SCHEMA_USAGE_INBOX` and `SCHEMA_USAGE_COMMENTS`, and `activate: true`:
 
 ```sh
 curl -sS -X POST "$USER_API/twirp/elephant.user.Configuration/RegisterConfigGeneration" \
@@ -752,8 +763,8 @@ Scopes and what they grant:
 
 | Scope | Grants |
 |---|---|
-| `user` | `Settings` and `Messages` on the caller's own data, shared docs and inbox messages to its org or units; pushing messages to a user; `Comments`, with a document permission; `NotificationsService` but `Ingest` |
-| `doc_admin` | writing settings documents owned by, and pushing inbox messages to, an org or unit the caller belongs to; deleting another author's comment on a document the caller may write |
+| `user` | `Settings`, `Messages` and `InboxService` on the caller's own data, shared docs and inbox messages to its org or units; sending messages to a user; `Comments`, with a document permission; `NotificationsService` but `Ingest` |
+| `doc_admin` | writing settings documents owned by, and sending inbox messages to, an org or unit the caller belongs to; deleting another author's comment on a document the caller may write |
 | `schema_admin` | registering and activating config generations, toggling deprecations |
 | `schema_read` | reading generations, schemas and deprecations |
 | `user_notify` | `Ingest` only: writing feed rows for a document's subscribers or under a named user, unit or org key; no other scope does |
@@ -764,9 +775,10 @@ comment needs a repository document scope such as `doc_read` beside `user`
 (see [Bootstrap order](#bootstrap-order--read-this-before-starting-a-new-environment)).
 A `schema_admin` token also administers schemas on elephant-repository; the
 scope is shared by design. Identity is claims only — the service has no
-directory and trusts `org` and `units` as the token states them. Pushed
-messages record the token's `sub` as `created_by`, so a sender cannot
-impersonate another sender, but any `user` token can push to any recipient.
+directory and trusts `org` and `units` as the token states them. Sent
+and pushed messages record the token's `sub` as `created_by`, so a sender
+cannot impersonate another sender, but any `user` token can send to any user
+recipient.
 
 Outbound: the OIDC discovery document and JWKS at startup and on key
 rotation, and, when `REPOSITORY_ENDPOINT` is set, `GetPermissions` calls to
@@ -780,10 +792,10 @@ unauthenticated and internal only.
 
 - **A retried `PushMessage` duplicates.** System messages carry no identity
   a retry could be matched on; the RPC is frozen and goes away with the
-  notification stream. `PushInboxMessage` is idempotent on the payload uuid.
-- **Another tab does not see a read-state change until it re-lists.**
-  `inbox_state_update` is emitted but nothing delivers it to clients; the
-  notification stream carries feed rows only.
+  notification stream. `SendMessage` is idempotent on the payload uuid.
+- **Another tab does not see an inbox change until it re-lists.** Inbox
+  sends and read-state changes write no feed rows yet, and the inbox has no
+  poll of its own.
 - **A row written as a stream starts can wait for the next one.** The
   stream's fan-out listener registers on its own goroutine while the replay
   reads the cursors. A row committed after the replay has read its key but
