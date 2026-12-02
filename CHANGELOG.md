@@ -40,7 +40,9 @@ Changes:
   be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
   convention with the message uuid as the one id segment, instead of
   `message://inbox/...`.
-- Dependency upgrades: elephant-api to v0.33.2-0.20261202144316-c94f92c326dd.
+- Dependency upgrades: elephant-api to v0.33.2-0.20261202144316-c94f92c326dd,
+  eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
+  libraries.
 
 ## [v1.11.0] - 2026-12-01
 
