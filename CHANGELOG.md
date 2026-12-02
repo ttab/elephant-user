@@ -4,6 +4,25 @@ All notable changes to elephant-user from v1.0.0 onwards are documented here.
 Entries are derived from the release tags; the linked pull requests hold the
 detail. Earlier history is not reconstructed.
 
+## [v1.12.0] - Unreleased
+
+**Breaking (inbox API):** the inbox moves from the `Messages` service to
+`elephant.user.v1.InboxService`, served on Connect only
+(`POST /elephant.user.v1.InboxService/<Method>`, no Twirp mount):
+`SendMessage`, `GetMessage`, `ListMessages`, `SetReadState` and
+`HideMessage` replace `PushInboxMessage`, `ListInboxMessages`,
+`UpdateInboxMessage` and `DeleteInboxMessage`. A message's handle is its
+payload uuid, not its id; the id is only the page key of `ListMessages`.
+`PollInboxMessages` is gone without a replacement RPC: clients follow the
+inbox on `NotificationsService.Stream`, whose inbox rows arrive in this same
+release. The `inbox_message_update` and `inbox_state_update` NOTIFY channels
+are gone. The inbox had no callers. See
+[Inbox messages](docs/architecture.md#inbox-messages).
+
+Changes:
+
+- Dependency upgrades: elephant-api to v0.33.2-0.20261202144316-c94f92c326dd.
+
 ## [v1.11.0] - 2026-12-01
 
 **Breaking (Comments):** `WaitForComments` is removed from the `Comments`

@@ -315,7 +315,8 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 			return schemasReadyCheck(ctx, store)
 		})
 
-	messagesService := internal.NewMessagesService(store, validator)
+	messagesService := internal.NewMessagesService(store)
+	inboxService := internal.NewInboxService(store, validator)
 	settingsService := internal.NewSettingsService(store, validator)
 	configurationService := internal.NewConfigurationService(logger, store)
 	commentsService := internal.NewCommentsService(
@@ -343,6 +344,7 @@ func runUser(ctx context.Context, cmd *cli.Command) error {
 		ConfigurationService: configurationService,
 		CommentsService:      commentsService,
 		NotificationsService: notificationsService,
+		InboxService:         inboxService,
 		Subscriber:           subscriber,
 		Store:                store,
 		CleanupInterval:      cleanupInterval,

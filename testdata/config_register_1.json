@@ -12,7 +12,7 @@
       {
         "name": "se.ecms.user.messages",
         "version": "v1.0.0",
-        "usage": "SCHEMA_USAGE_MESSAGES"
+        "usage": "SCHEMA_USAGE_INBOX"
       },
       {
         "name": "se.ecms.user.comments",

@@ -1,9 +1,4 @@
--- name: GetLatestInboxMessageId :one
-SELECT COALESCE(MAX(id), 0)::bigint AS latest_id
-FROM inbox_message
-WHERE recipient = ANY(@owners::text[]);
-
--- name: ListInboxMessagesBeforeId :many
+-- name: ListInboxMessages :many
 SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
        COALESCE(s.is_read, false)::bool AS is_read
 FROM inbox_message AS m
@@ -15,19 +10,26 @@ WHERE m.recipient = ANY(@owners::text[])
 ORDER BY m.id DESC
 LIMIT sqlc.arg('limit')::bigint;
 
--- name: ListInboxMessagesAfterId :many
+-- name: GetInboxMessageForReader :one
 SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
        COALESCE(s.is_read, false)::bool AS is_read
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = @subject
-WHERE m.recipient = ANY(@owners::text[])
-      AND m.id > @after_id
+WHERE m.uuid = @uuid
+      AND m.recipient = ANY(@owners::text[])
       AND NOT COALESCE(s.hidden, false)
-ORDER BY m.id ASC
-LIMIT sqlc.arg('limit')::bigint;
+ORDER BY m.id DESC
+LIMIT 1;
 
--- name: GetInboxMessageByUUID :one
+-- name: ListInboxMessageIDsForReader :many
+SELECT id
+FROM inbox_message
+WHERE uuid = @uuid
+      AND recipient = ANY(@owners::text[])
+ORDER BY id;
+
+-- name: GetInboxMessageForRecipient :one
 SELECT id, (payload = @payload::jsonb)::bool AS same_payload
 FROM inbox_message
 WHERE recipient = @recipient
@@ -40,22 +42,16 @@ INSERT INTO inbox_message(
       @id, @uuid, @recipient, @created, @created_by, @payload
 );
 
--- name: GetInboxMessageForReader :one
-SELECT id, recipient, created_by
-FROM inbox_message
-WHERE id = @id
-      AND recipient = ANY(@owners::text[]);
-
--- name: SetInboxMessageRead :exec
+-- name: SetInboxReadState :exec
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-VALUES (@message_id, @subject, @is_read, false, @updated)
+SELECT unnest(@message_ids::bigint[]), @subject, @is_read, false, @updated
 ON CONFLICT (message_id, subject) DO UPDATE
 SET is_read = EXCLUDED.is_read,
     updated = EXCLUDED.updated;
 
 -- name: HideInboxMessage :exec
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-VALUES (@message_id, @subject, false, true, @updated)
+SELECT unnest(@message_ids::bigint[]), @subject, false, true, @updated
 ON CONFLICT (message_id, subject) DO UPDATE
 SET hidden = true,
     updated = EXCLUDED.updated;

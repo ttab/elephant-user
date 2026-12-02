@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/newsdoc"
 	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephantine"
@@ -114,7 +115,7 @@ func TestConfiguration(t *testing.T) {
 				{
 					Name:    "se.ecms.user.messages",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_MESSAGES,
+					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
 				{
 					Name:    "se.ecms.user.comments",
@@ -386,7 +387,7 @@ func TestConfiguration(t *testing.T) {
 				{
 					Name:    "se.ecms.user.messages",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_MESSAGES,
+					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
 				{
 					Name:    "se.ecms.user.comments",
@@ -427,14 +428,14 @@ func TestConfiguration(t *testing.T) {
 
 	// Usage separation: a settings document type must not validate as
 	// an inbox message.
-	_, err = eu.Messages.PushInboxMessage(userCtx, &user.PushInboxMessageRequest{
+	_, err = eu.Inbox.SendMessage(userCtx, connect.NewRequest(&userv1.SendMessageRequest{
 		Recipient: "core://user/tester",
 		Payload: &newsdoc.Document{
 			Uuid:  "3b482036-39fb-584d-8477-444444444444",
 			Type:  "core/view-setting",
 			Title: "Not an inbox message",
 		},
-	})
+	}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	// Deprecations: unenforced deprecations are counted but allowed.

@@ -1,17 +1,14 @@
 {
-  "latest_id": "3",
-  "earliest_id": "2",
   "messages": [
     {
       "recipient": "core://user/tester",
       "id": "3",
       "created": "2023-01-10T20:06:37+01:00",
       "created_by": "core://user/tester",
-      "updated": "2023-01-10T20:06:37+01:00",
       "payload": {
         "uuid": "3b482036-39fb-584d-8477-333333333333",
         "type": "core/inbox-message",
-        "uri": "message://inbox/3",
+        "uri": "message://inbox/3b482036-39fb-584d-8477-333333333333",
         "title": "Inbox Message 3"
       }
     },
@@ -20,11 +17,10 @@
       "id": "2",
       "created": "2023-01-10T20:06:37+01:00",
       "created_by": "core://user/tester",
-      "updated": "2023-01-10T20:06:37+01:00",
       "payload": {
         "uuid": "3b482036-39fb-584d-8477-222222222222",
         "type": "core/inbox-message",
-        "uri": "message://inbox/2",
+        "uri": "message://inbox/3b482036-39fb-584d-8477-222222222222",
         "title": "Inbox Message 2"
       }
     }

@@ -24,6 +24,7 @@ type Parameters struct {
 	ConfigurationService *ConfigurationService
 	CommentsService      *CommentsService
 	NotificationsService *NotificationsService
+	InboxService         *InboxService
 
 	// TestServerStarted, when set, is called by the server task once a
 	// test server has installed its handler, which is when its
@@ -90,16 +91,19 @@ func Run(ctx context.Context, p Parameters) error {
 		p.ConfigurationService, handlerOpts...)
 	commentsPath, commentsHandler := userconnect.NewCommentsServiceHandler(
 		p.CommentsService, handlerOpts...)
-	// Connect only (/elephant.user.v1.NotificationsService/): there is
-	// no Twirp mount for it.
+	// Connect only (/elephant.user.v1.NotificationsService/ and
+	// /elephant.user.v1.InboxService/): there is no Twirp mount for them.
 	notificationsPath, notificationsHandler := userv1connect.NewNotificationsServiceHandler(
 		p.NotificationsService, handlerOpts...)
+	inboxPath, inboxHandler := userv1connect.NewInboxServiceHandler(
+		p.InboxService, handlerOpts...)
 
 	p.APIServer.RegisterConnect(messagesPath, messagesHandler, opts)
 	p.APIServer.RegisterConnect(settingsPath, settingsHandler, opts)
 	p.APIServer.RegisterConnect(configurationPath, configurationHandler, opts)
 	p.APIServer.RegisterConnect(commentsPath, commentsHandler, opts)
 	p.APIServer.RegisterConnect(notificationsPath, notificationsHandler, opts)
+	p.APIServer.RegisterConnect(inboxPath, inboxHandler, opts)
 
 	grp := elephantine.NewErrGroup(ctx, p.Logger,
 		elephantine.WithErrGroupMetricsRegisterer(p.Registerer))
