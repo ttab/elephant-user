@@ -451,12 +451,13 @@ func (s *NotificationsService) ListSubscriptions(
 // ListNotifications implements [userv1connect.NotificationsServiceHandler].
 // The caller's keys are its subject, its org and every unit in its token.
 //
-// Paging is on created alone, as the proto says: a page holds the rows
-// created strictly before before. Rows that share the created time of the
-// last row of a page, one event under several keys or two events in the
-// same microsecond, are on neither side of the boundary when the page ends
-// among them, so this list can skip such a row. The list is for the bell
-// and the start screen; the stream carries the exact replay.
+// Rows are ordered by created, key and id, newest first, and a page holds
+// the rows that sort strictly before (before, before_key, before_id): a
+// client passes the last row's three values and gets the next page, also
+// when that row shares its created time with rows under other keys. before
+// alone, with an empty key and a zero id, is the rows created strictly
+// before that time, since no row has a key that sorts before the empty
+// string.
 func (s *NotificationsService) ListNotifications(
 	ctx context.Context, req *connect.Request[userv1.ListNotificationsRequest],
 ) (*connect.Response[userv1.ListNotificationsResponse], error) {
@@ -476,17 +477,13 @@ func (s *NotificationsService) ListNotifications(
 
 	limit = min(limit, notificationsMaxLimit)
 
-	before := notificationsNewest
-
-	if req.Msg.Before != "" {
-		before, err = time.Parse(time.RFC3339, req.Msg.Before)
-		if err != nil {
-			return nil, rpc.InvalidArgument("before", err.Error())
-		}
+	before, beforeKey, beforeID, err := notificationsPosition(req.Msg)
+	if err != nil {
+		return nil, err
 	}
 
 	rows, err := s.store.ListNotificationsBefore(
-		ctx, getAllOwners(auth), before, "", 0, limit)
+		ctx, getAllOwners(auth), before, beforeKey, beforeID, limit)
 	if err != nil {
 		return nil, rpc.Internalf("list notifications: %w", err)
 	}
@@ -500,6 +497,45 @@ func (s *NotificationsService) ListNotifications(
 	}
 
 	return connect.NewResponse(&res), nil
+}
+
+// notificationsPosition parses the position a ListNotifications page
+// starts after. No before is the newest row. A before_key needs a before
+// and a before_id needs a before_key, as a position is read left to right;
+// the key must be one the feed writes under.
+func notificationsPosition(
+	req *userv1.ListNotificationsRequest,
+) (time.Time, string, int64, error) {
+	if req.BeforeKey != "" && req.Before == "" {
+		return time.Time{}, "", 0, rpc.InvalidArgument("before_key",
+			"cannot be given without before")
+	}
+
+	if req.BeforeId != 0 && req.BeforeKey == "" {
+		return time.Time{}, "", 0, rpc.InvalidArgument("before_id",
+			"cannot be given without before_key")
+	}
+
+	if req.BeforeId < 0 {
+		return time.Time{}, "", 0, rpc.InvalidArgument("before_id",
+			"cannot be negative")
+	}
+
+	if req.BeforeKey != "" && !isFeedKey(req.BeforeKey) {
+		return time.Time{}, "", 0, rpc.InvalidArgumentf("before_key",
+			"%q is not a user, unit or org uri", req.BeforeKey)
+	}
+
+	if req.Before == "" {
+		return notificationsNewest, "", 0, nil
+	}
+
+	before, err := time.Parse(time.RFC3339, req.Before)
+	if err != nil {
+		return time.Time{}, "", 0, rpc.InvalidArgument("before", err.Error())
+	}
+
+	return before, req.BeforeKey, req.BeforeId, nil
 }
 
 func notificationToRPC(n Notification) *userv1.Notification {

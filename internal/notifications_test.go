@@ -669,6 +669,114 @@ func TestNotificationsList(t *testing.T) {
 		connect.NewRequest(&userv1.ListNotificationsRequest{Before: "yesterday"}))
 	expectInvalidArgument(t, err, "before")
 
+	t.Run("position validation", func(t *testing.T) {
+		const at = "2026-12-01T10:00:00Z"
+
+		for _, c := range []struct {
+			argument string
+			req      *userv1.ListNotificationsRequest
+		}{
+			{"before_key", &userv1.ListNotificationsRequest{BeforeKey: alice}},
+			{"before_id", &userv1.ListNotificationsRequest{Before: at, BeforeId: 3}},
+			{"before_id", &userv1.ListNotificationsRequest{
+				Before: at, BeforeKey: alice, BeforeId: -1,
+			}},
+			{"before_key", &userv1.ListNotificationsRequest{
+				Before: at, BeforeKey: "core://group/x",
+			}},
+			{"before", &userv1.ListNotificationsRequest{
+				Before: "yesterday", BeforeKey: alice, BeforeId: 3,
+			}},
+		} {
+			_, err := client.ListNotifications(aliceCtx,
+				connect.NewRequest(c.req))
+			expectInvalidArgument(t, err, c.argument)
+		}
+	})
+
+	t.Run("tied rows", func(t *testing.T) {
+		// One event under four of alice's keys: four rows with one
+		// created time, newer than every row above.
+		tiedEvent := uuid.New()
+
+		tied, err := eu.Store.InsertNotifications(ctx, internal.NotificationSourceEvent{
+			Family:       internal.NotificationFamilyIngest,
+			Kind:         "se.tt.wires.updated",
+			DocumentUUID: uuid.MustParse(wire),
+			DocumentType: "tt/wire",
+			Actor:        "core://application/test",
+			EventUUID:    tiedEvent,
+		}, []string{alice, unitA, unitB, org})
+		test.Mustf(t, err, "insert the tied rows")
+		test.Equalf(t, 4, len(tied), "tied rows written")
+
+		withTied := append(slices.Repeat([]string{tiedEvent.String()}, 4),
+			mine...)
+
+		listAfter := func(
+			last *userv1.Notification, limit int32,
+		) []*userv1.Notification {
+			t.Helper()
+
+			req := userv1.ListNotificationsRequest{Limit: limit}
+
+			if last != nil {
+				req.Before = last.Created
+				req.BeforeKey = last.Key
+				req.BeforeId = last.Id
+			}
+
+			res, err := client.ListNotifications(aliceCtx,
+				connect.NewRequest(&req))
+			test.Mustf(t, err, "list notifications after %v", last)
+
+			return res.Msg.Notifications
+		}
+
+		first := listAfter(nil, 3)
+
+		test.EqualDiff(t,
+			[]string{alice, unitB, unitA},
+			[]string{first[0].Key, first[1].Key, first[2].Key},
+			"tied rows ordered by key, descending")
+
+		last := first[len(first)-1]
+
+		next := listAfter(last, 2)
+
+		test.Equalf(t, 2, len(next), "rows on the next page")
+		test.Equalf(t, org, next[0].Key,
+			"the next page starts with the tied row the first page left")
+		test.Equalf(t, tiedEvent.String(), next[0].EventUuid,
+			"the tied row's event")
+		test.Equalf(t, mine[0], next[1].EventUuid,
+			"then the rows created before the tie")
+
+		// before alone keeps its meaning: rows created strictly
+		// before, so it steps over the rest of the tie.
+		strictly := listPage(last.Created, 1)
+
+		test.EqualDiff(t, mine[:1], notificationEvents(strictly),
+			"before alone lists rows created strictly before it")
+
+		var (
+			paged []string
+			page  *userv1.Notification
+		)
+
+		for range 20 {
+			rows := listAfter(page, 2)
+			if len(rows) == 0 {
+				break
+			}
+
+			paged = append(paged, notificationEvents(rows)...)
+			page = rows[len(rows)-1]
+		}
+
+		expectStrings(t, withTied, paged, "paging on created, key and id")
+	})
+
 	t.Run("limit clamping", func(t *testing.T) {
 		const bulkKey = "core://user/bulk"
 
