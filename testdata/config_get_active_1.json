@@ -13,9 +13,9 @@
         "usage": "SCHEMA_USAGE_SETTINGS"
       },
       {
-        "name": "se.ecms.user.messages",
+        "name": "se.ecms.user.inbox",
         "version": "v1.0.0",
-        "spec": "{\"name\": \"se.ecms.user.messages\", \"version\": 1, \"documents\": [{\"name\": \"Inbox message\", \"content\": [{\"data\": {\"text\": {\"format\": \"html\", \"allowEmpty\": true}}, \"declares\": {\"type\": \"core/text\"}, \"attributes\": {\"role\": {\"enum\": [\"heading-1\", \"heading-2\"], \"optional\": true}}, \"description\": \"Text block\"}], \"declares\": \"core/inbox-message\", \"attributes\": {\"uri\": {\"glob\": [\"message://inbox/**\"]}, \"title\": {}}, \"description\": \"A document that describes an inbox message intended for a recipient.\"}], \"htmlPolicies\": [{\"name\": \"default\", \"elements\": {\"a\": {\"attributes\": {\"id\": {\"optional\": true}, \"href\": {\"optional\": true}}}, \"em\": {\"attributes\": {\"id\": {\"optional\": true}}}, \"strong\": {\"attributes\": {\"id\": {\"optional\": true}}}}}]}",
+        "spec": "{\"name\": \"se.ecms.user.inbox\", \"version\": 1, \"documents\": [{\"name\": \"Inbox message\", \"content\": [{\"data\": {\"text\": {\"format\": \"html\", \"allowEmpty\": true}}, \"declares\": {\"type\": \"core/text\"}, \"attributes\": {\"role\": {\"enum\": [\"heading-1\", \"heading-2\"], \"optional\": true}}, \"description\": \"Text block\"}], \"declares\": \"core/inbox-message\", \"attributes\": {\"uri\": {\"glob\": [\"core://inbox-message/*\"]}, \"title\": {}}, \"description\": \"A document that describes an inbox message intended for a recipient.\"}], \"htmlPolicies\": [{\"name\": \"default\", \"elements\": {\"a\": {\"attributes\": {\"id\": {\"optional\": true}, \"href\": {\"optional\": true}}}, \"em\": {\"attributes\": {\"id\": {\"optional\": true}}}, \"strong\": {\"attributes\": {\"id\": {\"optional\": true}}}}}]}",
         "usage": "SCHEMA_USAGE_INBOX"
       },
       {

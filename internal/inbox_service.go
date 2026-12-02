@@ -114,7 +114,7 @@ func (s *InboxService) SendMessage(
 	doc := newsdoc_rpc.DocumentFromRPC(req.Msg.Payload)
 
 	validationResult, err := s.validator.ValidateDocument(
-		ctx, postgres.SchemaUsageMessages, &doc)
+		ctx, postgres.SchemaUsageInbox, &doc)
 	if err != nil {
 		return nil, rpc.Internalf("validate newsdoc payload: %w", err)
 	}

@@ -21,7 +21,7 @@ func inboxDocument(uuid string, title string) *newsdoc.Document {
 	return &newsdoc.Document{
 		Uuid:  uuid,
 		Type:  "core/inbox-message",
-		Uri:   "message://inbox/" + uuid,
+		Uri:   "core://inbox-message/" + uuid,
 		Title: title,
 	}
 }
@@ -327,6 +327,22 @@ func TestInboxBroadcast(t *testing.T) {
 
 	err = hide(outsider, deskUUID)
 	test.IsRPCError(t, err, connect.CodeNotFound)
+
+	// The payload's uri is core://inbox-message/<uuid>, one segment.
+	for _, uri := range []string{
+		"message://inbox/" + deskUUID,
+		"core://inbox-message/desk/" + deskUUID,
+	} {
+		doc := inboxDocument("3b482036-39fb-584d-8477-0000000000ee", "Bad uri")
+		doc.Uri = uri
+
+		_, err = eu.Inbox.SendMessage(memberA, connect.NewRequest(
+			&userv1.SendMessageRequest{
+				Recipient: "core://user/member-b",
+				Payload:   doc,
+			}))
+		test.IsRPCError(t, err, connect.CodeInvalidArgument)
+	}
 
 	// Handles are uuids, named by field when missing or malformed.
 	_, err = get(memberB, "")

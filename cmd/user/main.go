@@ -389,7 +389,7 @@ func newDocumentPermissions(
 }
 
 // schemasReadyCheck reports whether the active config generation has
-// schemas for every usage a handler validates against: settings, messages
+// schemas for every usage a handler validates against: settings, inbox
 // and comments.
 func schemasReadyCheck(ctx context.Context, store *internal.PGStore) error {
 	schemas, err := store.GetActiveSchemas(ctx)
@@ -405,7 +405,7 @@ func schemasReadyCheck(ctx context.Context, store *internal.PGStore) error {
 
 	for _, usage := range []postgres.SchemaUsage{
 		postgres.SchemaUsageSettings,
-		postgres.SchemaUsageMessages,
+		postgres.SchemaUsageInbox,
 		postgres.SchemaUsageComments,
 	} {
 		if !found[usage] {

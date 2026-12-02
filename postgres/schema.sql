@@ -42,7 +42,7 @@ CREATE TYPE public.resource_kind AS ENUM (
 
 CREATE TYPE public.schema_usage AS ENUM (
     'settings',
-    'messages',
+    'inbox',
     'comments'
 );
 

@@ -19,8 +19,27 @@ release. The `inbox_message_update` and `inbox_state_update` NOTIFY channels
 are gone. The inbox had no callers. See
 [Inbox messages](docs/architecture.md#inbox-messages).
 
+**Breaking (schemas):** the `messages` schema usage is renamed `inbox`
+(`SCHEMA_USAGE_INBOX`, same number), and the seed schema
+`se.ecms.user.messages` is now `se.ecms.user.inbox`. Registered generations
+keep working through migration 010. A new environment registers
+`se.ecms.user.inbox@v1.0.0` with `SCHEMA_USAGE_INBOX`; see
+[Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
+
+**Migrations:**
+
+- `schema/010_inbox_usage.sql` renames the `messages` value of
+  `schema_usage` to `inbox` in place, so every registered generation keeps
+  working. Run it before the deploy; no service window. Until the deploy the
+  old build cannot validate inbox sends, which have no callers. A rollback
+  renames it back. See [Migrations](docs/ops.md#migrations).
+
 Changes:
 
+- The seed inbox schema, `se.ecms.user.inbox`, requires the payload `uri` to
+  be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
+  convention with the message uuid as the one id segment, instead of
+  `message://inbox/...`.
 - Dependency upgrades: elephant-api to v0.33.2-0.20261202144316-c94f92c326dd.
 
 ## [v1.11.0] - 2026-12-01

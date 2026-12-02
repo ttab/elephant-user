@@ -8,7 +8,7 @@
       "payload": {
         "uuid": "3b482036-39fb-584d-8477-222222222222",
         "type": "core/inbox-message",
-        "uri": "message://inbox/3b482036-39fb-584d-8477-222222222222",
+        "uri": "core://inbox-message/3b482036-39fb-584d-8477-222222222222",
         "title": "Inbox Message 2"
       }
     },
@@ -21,7 +21,7 @@
       "payload": {
         "uuid": "3b482036-39fb-584d-8477-111111111111",
         "type": "core/inbox-message",
-        "uri": "message://inbox/3b482036-39fb-584d-8477-111111111111",
+        "uri": "core://inbox-message/3b482036-39fb-584d-8477-111111111111",
         "title": "Inbox Message 1",
         "content": [
           {

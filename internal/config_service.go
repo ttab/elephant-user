@@ -443,7 +443,7 @@ func schemaUsageFromRPC(usage user.SchemaUsage) (postgres.SchemaUsage, error) {
 	case user.SchemaUsage_SCHEMA_USAGE_SETTINGS:
 		return postgres.SchemaUsageSettings, nil
 	case user.SchemaUsage_SCHEMA_USAGE_INBOX:
-		return postgres.SchemaUsageMessages, nil
+		return postgres.SchemaUsageInbox, nil
 	case user.SchemaUsage_SCHEMA_USAGE_COMMENTS:
 		return postgres.SchemaUsageComments, nil
 	case user.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED,
@@ -463,7 +463,7 @@ func schemaUsageToRPC(usage postgres.SchemaUsage) user.SchemaUsage {
 	switch usage {
 	case postgres.SchemaUsageSettings:
 		return user.SchemaUsage_SCHEMA_USAGE_SETTINGS
-	case postgres.SchemaUsageMessages:
+	case postgres.SchemaUsageInbox:
 		return user.SchemaUsage_SCHEMA_USAGE_INBOX
 	case postgres.SchemaUsageComments:
 		return user.SchemaUsage_SCHEMA_USAGE_COMMENTS

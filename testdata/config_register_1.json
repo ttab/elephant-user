@@ -10,7 +10,7 @@
         "usage": "SCHEMA_USAGE_SETTINGS"
       },
       {
-        "name": "se.ecms.user.messages",
+        "name": "se.ecms.user.inbox",
         "version": "v1.0.0",
         "usage": "SCHEMA_USAGE_INBOX"
       },

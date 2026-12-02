@@ -113,7 +113,7 @@ func TestConfiguration(t *testing.T) {
 					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 				{
-					Name:    "se.ecms.user.messages",
+					Name:    "se.ecms.user.inbox",
 					Version: "v1.0.0",
 					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
@@ -385,7 +385,7 @@ func TestConfiguration(t *testing.T) {
 					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 				{
-					Name:    "se.ecms.user.messages",
+					Name:    "se.ecms.user.inbox",
 					Version: "v1.0.0",
 					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
