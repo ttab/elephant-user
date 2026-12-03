@@ -20,8 +20,8 @@ WHERE m.id = @id
       AND m.recipient = ANY(@owners::text[])
       AND NOT COALESCE(s.hidden, false);
 
--- name: GetInboxMessageHiddenForReader :one
-SELECT COALESCE(s.hidden, false)::bool AS hidden
+-- name: GetInboxMessageUUIDAndHiddenForReader :one
+SELECT m.uuid, COALESCE(s.hidden, false)::bool AS hidden
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = @subject

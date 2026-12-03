@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/ttab/elephant-user/postgres"
 	"github.com/ttab/elephantine/pg"
@@ -47,15 +49,22 @@ func (s *PGStore) SendInboxMessage(
 		return id, nil
 	}
 
+	var written int
+
 	err = pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		// The counter is the first and only lock this transaction
-		// takes. It serialises every inbox send, so the uuid check
-		// below cannot race another send of the same document, and
-		// the transaction locks no data row that a writer holding the
-		// counter could be waiting on. Unlike the eventlog counter it
-		// therefore need not come last.
+		// The counter is the first lock this transaction takes and
+		// the recipient's feed sequence row the last; it locks no data
+		// row in between. The counter serialises every inbox send, so
+		// the uuid check below cannot race another send of the same
+		// document. Unlike the eventlog counter it need not come last:
+		// no other writer takes it, so nothing holding a sequence row
+		// can be waiting for it, and every writer of the feed, comment
+		// writes and Ingest included, takes its sequence rows last and
+		// in sorted key order. A send waiting on a sequence row
+		// therefore waits on a writer that waits on nothing the send
+		// holds, and cannot deadlock.
 		next, err := q.ReserveSequenceValues(ctx, postgres.ReserveSequenceValuesParams{
 			Name:  sequenceInbox,
 			Count: 1,
@@ -92,7 +101,10 @@ func (s *PGStore) SendInboxMessage(
 
 		id = next
 
-		return nil
+		written, err = writeInboxEvent(ctx, q, message.Recipient,
+			InboxEventKindReceived, next, message.UUID, message.CreatedBy)
+
+		return err
 	})
 	if errors.Is(err, errInboxMessageExists) {
 		return id, nil
@@ -102,7 +114,48 @@ func (s *PGStore) SendInboxMessage(
 		return 0, err
 	}
 
+	s.countNotifications(NotificationFamilyInbox, written)
+
 	return id, nil
+}
+
+// writeInboxEvent writes one inbox event under key inside the caller's
+// transaction, as its last lock, and returns the number of rows written
+// for the caller to count after commit. The event is about the message
+// uuid, has no refs and carries the message id in its meta. The actor is
+// not left out: a message sent to the sender's own key or to one of their
+// units reaches them like any reader.
+//
+// A key that is not a feed key gets nothing. SendMessage refuses such a
+// recipient, so this only guards a subject the token claims could ever
+// produce outside the three user uri forms; there is no feed for it.
+func writeInboxEvent(
+	ctx context.Context, q *postgres.Queries,
+	key string, kind string, id int64, messageUUID uuid.UUID, actor string,
+) (int, error) {
+	if !isFeedKey(key) {
+		return 0, nil
+	}
+
+	rows, err := insertNotifications(ctx, q, []addressedEvent{{
+		Event: NotificationSourceEvent{
+			Family:       NotificationFamilyInbox,
+			Kind:         kind,
+			DocumentUUID: messageUUID,
+			DocumentType: InboxDocumentType,
+			Actor:        actor,
+			EventUUID:    uuid.New(),
+			Meta: map[string]string{
+				InboxEventMetaID: strconv.FormatInt(id, 10),
+			},
+		},
+		Keys: []string{key},
+	}})
+	if err != nil {
+		return 0, fmt.Errorf("write inbox feed row: %w", err)
+	}
+
+	return len(rows), nil
 }
 
 // errInboxMessageExists makes the send transaction roll back when the
@@ -203,16 +256,27 @@ func (s *PGStore) ListInboxMessages(
 // unread is what a message without a state row already is, so that writes
 // no state row either. A message that is not addressed to one of the
 // reader's owners, or that the reader hid, is ErrInboxMessageNotFound.
+//
+// When the state changed it writes a read or unread feed row under the
+// reader's subject, taking the subject's sequence row after the state row.
 func (s *PGStore) SetInboxReadState(
 	ctx context.Context, reader InboxReader, id int64,
 	isRead bool, updated time.Time,
 ) (bool, error) {
-	var changed bool
+	kind := InboxEventKindUnread
+	if isRead {
+		kind = InboxEventKindRead
+	}
+
+	var (
+		changed bool
+		written int
+	)
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		hidden, err := readerInboxMessageHidden(ctx, q, reader, id)
+		messageUUID, hidden, err := readerInboxMessage(ctx, q, reader, id)
 		if err != nil {
 			return err
 		}
@@ -233,11 +297,20 @@ func (s *PGStore) SetInboxReadState(
 			return fmt.Errorf("set inbox read state: %w", err)
 		}
 
-		return nil
+		if !changed {
+			return nil
+		}
+
+		written, err = writeInboxEvent(ctx, q, reader.Subject,
+			kind, id, messageUUID, reader.Subject)
+
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
+
+	s.countNotifications(NotificationFamilyInbox, written)
 
 	return changed, nil
 }
@@ -247,16 +320,23 @@ func (s *PGStore) SetInboxReadState(
 // them until now; the message stays for every other reader. Hiding a
 // hidden message changes nothing. A message that is not addressed to one
 // of the reader's owners is ErrInboxMessageNotFound.
+//
+// When the message was visible until now it writes a hidden feed row under
+// the reader's subject, taking the subject's sequence row after the state
+// row.
 func (s *PGStore) HideInboxMessage(
 	ctx context.Context, reader InboxReader, id int64,
 	updated time.Time,
 ) (bool, error) {
-	var changed bool
+	var (
+		changed bool
+		written int
+	)
 
 	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		_, err := readerInboxMessageHidden(ctx, q, reader, id)
+		messageUUID, _, err := readerInboxMessage(ctx, q, reader, id)
 		if err != nil {
 			return err
 		}
@@ -272,37 +352,47 @@ func (s *PGStore) HideInboxMessage(
 			return fmt.Errorf("hide inbox message: %w", err)
 		}
 
-		return nil
+		if !changed {
+			return nil
+		}
+
+		written, err = writeInboxEvent(ctx, q, reader.Subject,
+			InboxEventKindHidden, id, messageUUID, reader.Subject)
+
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 
+	s.countNotifications(NotificationFamilyInbox, written)
+
 	return changed, nil
 }
 
-// readerInboxMessageHidden reports whether the reader hid the message with
-// the id. A message not addressed to one of the reader's owners is
-// ErrInboxMessageNotFound: a reader must not learn whether an id exists in
-// somebody else's inbox.
-func readerInboxMessageHidden(
+// readerInboxMessage returns the payload uuid of the message with the id,
+// which its feed rows are about, and whether the reader hid it. A message
+// not addressed to one of the reader's owners is ErrInboxMessageNotFound: a
+// reader must not learn whether an id exists in somebody else's inbox.
+func readerInboxMessage(
 	ctx context.Context, q *postgres.Queries,
 	reader InboxReader, id int64,
-) (bool, error) {
-	hidden, err := q.GetInboxMessageHiddenForReader(ctx, postgres.GetInboxMessageHiddenForReaderParams{
-		Subject: reader.Subject,
-		ID:      id,
-		Owners:  reader.Owners,
-	})
+) (uuid.UUID, bool, error) {
+	row, err := q.GetInboxMessageUUIDAndHiddenForReader(ctx,
+		postgres.GetInboxMessageUUIDAndHiddenForReaderParams{
+			Subject: reader.Subject,
+			ID:      id,
+			Owners:  reader.Owners,
+		})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrInboxMessageNotFound
+		return uuid.Nil, false, ErrInboxMessageNotFound
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("look up inbox message: %w", err)
+		return uuid.Nil, false, fmt.Errorf("look up inbox message: %w", err)
 	}
 
-	return hidden, nil
+	return row.UUID, row.Hidden, nil
 }
 
 // stateChanged interprets the error of a state write that returns a row
