@@ -2,16 +2,21 @@ package internal_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/newsdoc"
 	"github.com/ttab/elephant-api/user"
+	"github.com/ttab/elephant-user/internal"
 	"github.com/ttab/elephantine"
 	"github.com/ttab/elephantine/test"
 )
@@ -61,6 +66,8 @@ func TestInboxService(t *testing.T) {
 		},
 	}
 
+	sent := make([]int64, 0, 3)
+
 	for _, doc := range []*newsdoc.Document{
 		withBody,
 		inboxDocument(second, "Inbox Message 2"),
@@ -73,11 +80,13 @@ func TestInboxService(t *testing.T) {
 			}))
 		test.Mustf(t, err, "send inbox message %s", doc.Uuid)
 		test.Equalf(t, doc.Uuid, res.Msg.Uuid, "the send answers the message uuid")
+
+		sent = append(sent, res.Msg.Id)
 	}
 
 	_, err := eu.Inbox.SetReadState(authCtx, connect.NewRequest(
 		&userv1.SetReadStateRequest{
-			Uuid:   first,
+			Id:     sent[0],
 			IsRead: true,
 		}))
 	test.Mustf(t, err, "mark inbox message as read")
@@ -99,7 +108,7 @@ func TestInboxService(t *testing.T) {
 		filepath.Join(testData, "list_inbox_messages_2.json"), test.IgnoreTimestamps{})
 
 	_, err = eu.Inbox.HideMessage(authCtx, connect.NewRequest(
-		&userv1.HideMessageRequest{Uuid: first}))
+		&userv1.HideMessageRequest{Id: sent[0]}))
 	test.Mustf(t, err, "hide inbox message")
 
 	test.MessageAgainstGolden(t, regenerate, list(0),
@@ -110,7 +119,7 @@ func TestInboxService(t *testing.T) {
 // unit or an org is one row read by every member under their own read
 // state, a reader's list spans their sub, org and units in one id order, a
 // retried send is answered with the existing message, messages are
-// addressed by uuid, and the scope rules for group recipients mirror
+// addressed by id, and the scope rules for group recipients mirror
 // shared settings documents.
 func TestInboxBroadcast(t *testing.T) {
 	eu := startElephantUser(t)
@@ -184,9 +193,9 @@ func TestInboxBroadcast(t *testing.T) {
 		return listPage(ctx, 0, 0)
 	}
 
-	get := func(ctx context.Context, uuid string) (*userv1.InboxMessage, error) {
+	get := func(ctx context.Context, id int64) (*userv1.InboxMessage, error) {
 		res, err := eu.Inbox.GetMessage(ctx, connect.NewRequest(
-			&userv1.GetMessageRequest{Uuid: uuid}))
+			&userv1.GetMessageRequest{Id: id}))
 		if err != nil {
 			return nil, err //nolint:wrapcheck
 		}
@@ -194,16 +203,16 @@ func TestInboxBroadcast(t *testing.T) {
 		return res.Msg.Message, nil
 	}
 
-	setRead := func(ctx context.Context, uuid string, isRead bool) error {
+	setRead := func(ctx context.Context, id int64, isRead bool) error {
 		_, err := eu.Inbox.SetReadState(ctx, connect.NewRequest(
-			&userv1.SetReadStateRequest{Uuid: uuid, IsRead: isRead}))
+			&userv1.SetReadStateRequest{Id: id, IsRead: isRead}))
 
 		return err //nolint:wrapcheck
 	}
 
-	hide := func(ctx context.Context, uuid string) error {
+	hide := func(ctx context.Context, id int64) error {
 		_, err := eu.Inbox.HideMessage(ctx, connect.NewRequest(
-			&userv1.HideMessageRequest{Uuid: uuid}))
+			&userv1.HideMessageRequest{Id: id}))
 
 		return err //nolint:wrapcheck
 	}
@@ -245,6 +254,13 @@ func TestInboxBroadcast(t *testing.T) {
 	directMsg, err := send(memberA, "core://user/member-b", directUUID, "Hello B")
 	test.Mustf(t, err, "send a direct message")
 
+	// A recipient no reader could ever bring as a claim is refused.
+	_, err = send(memberA, "member-b", directUUID, "Hello B")
+	expectInvalidArgument(t, err, "recipient")
+
+	_, err = send(deskAdmin, "core://unit/", directUUID, "Hello unit")
+	expectInvalidArgument(t, err, "recipient")
+
 	expectIDs([]int64{1, 2, 3}, []int64{deskMsg.Id, orgMsg.Id, directMsg.Id},
 		"ids come from one commit-ordered counter across recipients")
 
@@ -270,62 +286,77 @@ func TestInboxBroadcast(t *testing.T) {
 	test.Equalf(t, desk, list(memberB)[2].Recipient,
 		"a message names the recipient it was addressed to")
 
-	// A message is read by uuid among the caller's owners; anyone else's
-	// is not found, as is a uuid that was never sent.
-	got, err := get(memberB, directUUID)
+	// A message is read by id among the caller's owners; anyone else's
+	// is not found, as is an id that was never handed out.
+	got, err := get(memberB, directMsg.Id)
 	test.Mustf(t, err, "get the direct message as B")
 	test.Equalf(t, directMsg.Id, got.Id, "get answers the message")
+	test.Equalf(t, directUUID, got.Payload.Uuid, "get answers the payload uuid")
 	test.Equalf(t, "Hello B", got.Payload.Title, "get answers the payload")
 	test.Equalf(t, "core://user/member-a", got.CreatedBy, "the sender is the caller's sub")
 
-	_, err = get(memberA, directUUID)
+	_, err = get(memberA, directMsg.Id)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
-	_, err = get(outsider, deskUUID)
+	_, err = get(outsider, deskMsg.Id)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
-	_, err = get(memberB, "3b482036-39fb-584d-8477-00000000ffff")
+	_, err = get(memberB, 9999)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
 	// Read state is per reader: B marking the unit message read does not
 	// touch A's view of the same row.
-	err = setRead(memberB, deskUUID, true)
+	err = setRead(memberB, deskMsg.Id, true)
 	test.Mustf(t, err, "mark the unit message read as B")
 
-	got, err = get(memberB, deskUUID)
+	got, err = get(memberB, deskMsg.Id)
 	test.Mustf(t, err, "get the unit message as B")
 	test.Equalf(t, true, got.IsRead, "B sees the unit message as read")
 	test.Equalf(t, true, list(memberB)[2].IsRead, "B's list has it read")
 
-	got, err = get(memberA, deskUUID)
+	got, err = get(memberA, deskMsg.Id)
 	test.Mustf(t, err, "get the unit message as A")
 	test.Equalf(t, false, got.IsRead, "A still sees it unread")
 
-	err = setRead(memberB, deskUUID, false)
+	err = setRead(memberB, deskMsg.Id, true)
+	test.Mustf(t, err, "mark the unit message read as B again")
+
+	err = setRead(memberB, deskMsg.Id, false)
 	test.Mustf(t, err, "mark the unit message unread as B")
 
-	got, err = get(memberB, deskUUID)
+	got, err = get(memberB, deskMsg.Id)
 	test.Mustf(t, err, "get the unit message as B again")
 	test.Equalf(t, false, got.IsRead, "B sees the unit message unread again")
 
-	// Hide is for the caller only, and a hidden message cannot be got.
-	err = hide(memberB, orgUUID)
+	// Hide is for the caller only. A hidden message cannot be got and
+	// takes no read state, and hiding it again changes nothing.
+	err = hide(memberB, orgMsg.Id)
 	test.Mustf(t, err, "hide the org message as B")
 
 	expectIDs([]int64{3, 1}, ids(list(memberB)), "B no longer sees the org message")
 	expectIDs([]int64{2, 1}, ids(list(memberA)), "A still does")
 
-	_, err = get(memberB, orgUUID)
+	_, err = get(memberB, orgMsg.Id)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
-	_, err = get(memberA, orgUUID)
+	err = setRead(memberB, orgMsg.Id, true)
+	test.IsRPCError(t, err, connect.CodeNotFound)
+
+	err = hide(memberB, orgMsg.Id)
+	test.Mustf(t, err, "hide the org message as B again")
+
+	got, err = get(memberA, orgMsg.Id)
 	test.Mustf(t, err, "A can still get the org message")
+	test.Equalf(t, false, got.IsRead, "A's state for the org message is untouched")
 
 	// A message outside the caller's owners is not found, whatever it is.
-	err = setRead(outsider, deskUUID, true)
+	err = setRead(outsider, deskMsg.Id, true)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
-	err = hide(outsider, deskUUID)
+	err = hide(outsider, deskMsg.Id)
+	test.IsRPCError(t, err, connect.CodeNotFound)
+
+	err = hide(memberB, 9999)
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
 	// The payload's uri is core://inbox-message/<uuid>, one segment.
@@ -344,44 +375,69 @@ func TestInboxBroadcast(t *testing.T) {
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 	}
 
-	// Handles are uuids, named by field when missing or malformed.
-	_, err = get(memberB, "")
-	test.IsRPCError(t, err, connect.CodeInvalidArgument)
+	// Handles are ids; a missing or negative one is refused by name.
+	_, err = get(memberB, 0)
+	expectInvalidArgument(t, err, "id")
 
-	err = setRead(memberB, "not-a-uuid", true)
-	test.IsRPCError(t, err, connect.CodeInvalidArgument)
+	err = setRead(memberB, -1, true)
+	expectInvalidArgument(t, err, "id")
 
-	err = hide(memberB, "not-a-uuid")
-	test.IsRPCError(t, err, connect.CodeInvalidArgument)
+	err = hide(memberB, 0)
+	expectInvalidArgument(t, err, "id")
 
-	// One uuid sent to two of B's owners is two messages, and one state
-	// change applies to both.
+	// One uuid sent to two of B's owners is two messages, each with its
+	// own id and B's own read state.
 	toUnit, err := send(deskAdmin, desk, sharedUUID, "Shared notice")
 	test.Mustf(t, err, "send the shared uuid to the unit")
 
 	toUser, err := send(memberA, "core://user/member-b", sharedUUID, "Shared notice")
 	test.Mustf(t, err, "send the shared uuid to B")
 
+	if toUnit.Id == toUser.Id {
+		t.Fatalf("the two sends share id %d", toUnit.Id)
+	}
+
 	expectIDs([]int64{toUser.Id, toUnit.Id, 3, 1}, ids(list(memberB)),
 		"B sees the uuid once per recipient")
 
-	got, err = get(memberB, sharedUUID)
-	test.Mustf(t, err, "get the shared uuid as B")
-	test.Equalf(t, toUser.Id, got.Id, "get answers the newest of the two")
-
-	err = setRead(memberB, sharedUUID, true)
-	test.Mustf(t, err, "mark the shared uuid read as B")
-
-	for _, m := range list(memberB)[:2] {
-		test.Equalf(t, true, m.IsRead, "message %d is read", m.Id)
+	for _, id := range []int64{toUser.Id, toUnit.Id} {
+		got, err = get(memberB, id)
+		test.Mustf(t, err, "get the shared uuid's message %d as B", id)
+		test.Equalf(t, id, got.Id, "get answers the message asked for")
+		test.Equalf(t, sharedUUID, got.Payload.Uuid, "both carry the shared uuid")
 	}
 
-	got, err = get(memberA, sharedUUID)
-	test.Mustf(t, err, "get the shared uuid as A")
-	test.Equalf(t, false, got.IsRead, "A's state for the unit copy is untouched")
+	err = setRead(memberB, toUser.Id, true)
+	test.Mustf(t, err, "mark B's own copy read")
 
-	err = hide(memberB, sharedUUID)
-	test.Mustf(t, err, "hide the shared uuid as B")
+	readState := func(ctx context.Context, id int64) bool {
+		t.Helper()
+
+		got, err := get(ctx, id)
+		test.Mustf(t, err, "get message %d", id)
+
+		return got.IsRead
+	}
+
+	test.Equalf(t, true, readState(memberB, toUser.Id), "B's own copy is read")
+	test.Equalf(t, false, readState(memberB, toUnit.Id),
+		"the unit copy keeps its own state for B")
+
+	err = setRead(memberB, toUnit.Id, true)
+	test.Mustf(t, err, "mark the unit copy read as B")
+
+	test.Equalf(t, true, readState(memberB, toUnit.Id), "B's unit copy is read")
+	test.Equalf(t, false, readState(memberA, toUnit.Id),
+		"A's state for the unit copy is untouched")
+
+	err = hide(memberB, toUser.Id)
+	test.Mustf(t, err, "hide B's own copy")
+
+	expectIDs([]int64{toUnit.Id, 3, 1}, ids(list(memberB)),
+		"hiding one copy leaves the other")
+
+	err = hide(memberB, toUnit.Id)
+	test.Mustf(t, err, "hide the unit copy as B")
 
 	expectIDs([]int64{3, 1}, ids(list(memberB)), "both copies are hidden for B")
 	expectIDs([]int64{toUnit.Id, 2, 1}, ids(list(memberA)), "A still sees the unit copy")
@@ -415,4 +471,74 @@ func TestInboxBroadcast(t *testing.T) {
 	})
 	test.Mustf(t, err, "poll the eventlog with size 1")
 	test.Equalf(t, 1, len(events.Entries), "size limits the eventlog poll")
+}
+
+// TestInboxStateChanges checks what the store reports about a state write
+// on one message: whether the reader's state changed, which is what a write
+// that changes nothing leaves out, and that a hidden message is not found
+// to get and read state but can be hidden again.
+func TestInboxStateChanges(t *testing.T) {
+	eu := startElephantUser(t)
+	ctx := t.Context()
+
+	const reader = "core://user/reader"
+
+	msgUUID := uuid.New()
+
+	payload, err := json.Marshal(inboxDocument(msgUUID.String(), "State"))
+	test.Mustf(t, err, "marshal payload")
+
+	id, err := eu.Store.SendInboxMessage(ctx, internal.InboxMessage{
+		UUID:      msgUUID,
+		Recipient: reader,
+		Created:   time.Now(),
+		CreatedBy: "core://application/test",
+		Payload:   payload,
+	})
+	test.Mustf(t, err, "send the message")
+
+	r := internal.InboxReader{Owners: []string{reader}, Subject: reader}
+
+	setRead := func(isRead bool, want bool, msg string) {
+		t.Helper()
+
+		changed, err := eu.Store.SetInboxReadState(ctx, r, id, isRead, time.Now())
+		test.Mustf(t, err, "%s", msg)
+		test.Equalf(t, want, changed, "%s", msg)
+	}
+
+	setRead(false, false, "unread on a message without state")
+	setRead(true, true, "read")
+	setRead(true, false, "read again")
+	setRead(false, true, "unread")
+	setRead(false, false, "unread again")
+
+	changed, err := eu.Store.HideInboxMessage(ctx, r, id, time.Now())
+	test.Mustf(t, err, "hide")
+	test.Equalf(t, true, changed, "the hide changes the state")
+
+	changed, err = eu.Store.HideInboxMessage(ctx, r, id, time.Now())
+	test.Mustf(t, err, "hide again")
+	test.Equalf(t, false, changed, "hiding again changes nothing")
+
+	_, err = eu.Store.GetInboxMessage(ctx, r, id)
+	if !errors.Is(err, internal.ErrInboxMessageNotFound) {
+		t.Fatalf("get a hidden message: got %v, want not found", err)
+	}
+
+	_, err = eu.Store.SetInboxReadState(ctx, r, id, true, time.Now())
+	if !errors.Is(err, internal.ErrInboxMessageNotFound) {
+		t.Fatalf("read state on a hidden message: got %v, want not found", err)
+	}
+
+	// An id addressed to somebody else is not found.
+	other := internal.InboxReader{
+		Owners:  []string{"core://user/other"},
+		Subject: "core://user/other",
+	}
+
+	_, err = eu.Store.HideInboxMessage(ctx, other, id, time.Now())
+	if !errors.Is(err, internal.ErrInboxMessageNotFound) {
+		t.Fatalf("hide a message addressed elsewhere: got %v, want not found", err)
+	}
 }

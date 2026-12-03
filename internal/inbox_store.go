@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/ttab/elephant-user/postgres"
 	"github.com/ttab/elephantine/pg"
@@ -134,16 +133,15 @@ func existingInboxMessage(
 }
 
 // GetInboxMessage implements [InboxStore]. It returns the message with the
-// uuid among those addressed to the reader's owners, with the reader's read
-// state. A uuid sent to two of the owners is two messages; the newest is
-// returned. A message the reader hid, or none at all, is
+// id if it is addressed to one of the reader's owners, with the reader's
+// read state. A message the reader hid, or none at all, is
 // ErrInboxMessageNotFound.
 func (s *PGStore) GetInboxMessage(
-	ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+	ctx context.Context, reader InboxReader, id int64,
 ) (InboxMessage, error) {
 	row, err := s.q.GetInboxMessageForReader(ctx, postgres.GetInboxMessageForReaderParams{
 		Subject: reader.Subject,
-		UUID:    messageUUID,
+		ID:      id,
 		Owners:  reader.Owners,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -200,93 +198,126 @@ func (s *PGStore) ListInboxMessages(
 }
 
 // SetInboxReadState implements [InboxStore]. It sets the reading subject's
-// read state on every message with the uuid addressed to one of the
-// reader's owners; there is one per recipient the uuid was sent to. None is
-// ErrInboxMessageNotFound.
+// read state on the message with the id, and reports whether the state
+// changed. Setting the state the message already has changes nothing, and
+// unread is what a message without a state row already is, so that writes
+// no state row either. A message that is not addressed to one of the
+// reader's owners, or that the reader hid, is ErrInboxMessageNotFound.
 func (s *PGStore) SetInboxReadState(
-	ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+	ctx context.Context, reader InboxReader, id int64,
 	isRead bool, updated time.Time,
-) error {
-	return pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
+) (bool, error) {
+	var changed bool
+
+	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		ids, err := readableInboxMessageIDs(ctx, q, reader, messageUUID)
+		hidden, err := readerInboxMessageHidden(ctx, q, reader, id)
 		if err != nil {
 			return err
 		}
 
-		err = q.SetInboxReadState(ctx, postgres.SetInboxReadStateParams{
-			MessageIds: ids,
-			Subject:    reader.Subject,
-			IsRead:     isRead,
-			Updated:    pg.Time(updated),
-		})
-		if pg.IsConstraintError(err, inboxMessageStateFK) {
-			// The cleaner removed a message between the lookup
-			// and the write; to the caller it is simply gone.
+		if hidden {
 			return ErrInboxMessageNotFound
 		}
 
+		_, err = q.SetInboxReadState(ctx, postgres.SetInboxReadStateParams{
+			MessageID: id,
+			Subject:   reader.Subject,
+			IsRead:    isRead,
+			Updated:   pg.Time(updated),
+		})
+
+		changed, err = stateChanged(err)
 		if err != nil {
 			return fmt.Errorf("set inbox read state: %w", err)
 		}
 
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+
+	return changed, nil
 }
 
-// HideInboxMessage implements [InboxStore]. It hides every message with
-// the uuid addressed to one of the reader's owners, for the reading subject
-// only; the messages stay for every other reader. None is
-// ErrInboxMessageNotFound.
+// HideInboxMessage implements [InboxStore]. It hides the message with the
+// id for the reading subject only, and reports whether it was visible to
+// them until now; the message stays for every other reader. Hiding a
+// hidden message changes nothing. A message that is not addressed to one
+// of the reader's owners is ErrInboxMessageNotFound.
 func (s *PGStore) HideInboxMessage(
-	ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+	ctx context.Context, reader InboxReader, id int64,
 	updated time.Time,
-) error {
-	return pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
+) (bool, error) {
+	var changed bool
+
+	err := pg.WithTX(ctx, s.dbpool, func(tx pgx.Tx) error {
 		q := postgres.New(tx)
 
-		ids, err := readableInboxMessageIDs(ctx, q, reader, messageUUID)
+		_, err := readerInboxMessageHidden(ctx, q, reader, id)
 		if err != nil {
 			return err
 		}
 
-		err = q.HideInboxMessage(ctx, postgres.HideInboxMessageParams{
-			MessageIds: ids,
-			Subject:    reader.Subject,
-			Updated:    pg.Time(updated),
+		_, err = q.HideInboxMessage(ctx, postgres.HideInboxMessageParams{
+			MessageID: id,
+			Subject:   reader.Subject,
+			Updated:   pg.Time(updated),
 		})
-		if pg.IsConstraintError(err, inboxMessageStateFK) {
-			return ErrInboxMessageNotFound
-		}
 
+		changed, err = stateChanged(err)
 		if err != nil {
 			return fmt.Errorf("hide inbox message: %w", err)
 		}
 
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+
+	return changed, nil
 }
 
-// readableInboxMessageIDs resolves a message uuid to the ids of the
-// messages with that uuid addressed to one of the reader's owners, hidden
-// ones included. None is ErrInboxMessageNotFound: a reader must not learn
-// whether a uuid exists in somebody else's inbox.
-func readableInboxMessageIDs(
+// readerInboxMessageHidden reports whether the reader hid the message with
+// the id. A message not addressed to one of the reader's owners is
+// ErrInboxMessageNotFound: a reader must not learn whether an id exists in
+// somebody else's inbox.
+func readerInboxMessageHidden(
 	ctx context.Context, q *postgres.Queries,
-	reader InboxReader, messageUUID uuid.UUID,
-) ([]int64, error) {
-	ids, err := q.ListInboxMessageIDsForReader(ctx, postgres.ListInboxMessageIDsForReaderParams{
-		UUID:   messageUUID,
-		Owners: reader.Owners,
+	reader InboxReader, id int64,
+) (bool, error) {
+	hidden, err := q.GetInboxMessageHiddenForReader(ctx, postgres.GetInboxMessageHiddenForReaderParams{
+		Subject: reader.Subject,
+		ID:      id,
+		Owners:  reader.Owners,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrInboxMessageNotFound
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("resolve inbox message: %w", err)
+		return false, fmt.Errorf("look up inbox message: %w", err)
 	}
 
-	if len(ids) == 0 {
-		return nil, ErrInboxMessageNotFound
+	return hidden, nil
+}
+
+// stateChanged interprets the error of a state write that returns a row
+// only when it changed something: no row is no change. A write that fails
+// on the message foreign key lost a race with the retention sweep, and to
+// the caller the message is simply gone.
+func stateChanged(err error) (bool, error) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case pg.IsConstraintError(err, inboxMessageStateFK):
+		return false, ErrInboxMessageNotFound
+	case err != nil:
+		return false, err
 	}
 
-	return ids, nil
+	return true, nil
 }

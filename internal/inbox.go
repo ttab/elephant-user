@@ -14,7 +14,7 @@ var ErrInboxMessageConflict = errors.New(
 	"a different message with that uuid already exists for the recipient")
 
 // ErrInboxMessageNotFound is returned when no inbox message with the given
-// uuid is addressed to any of the reader's owners.
+// id is addressed to any of the reader's owners.
 var ErrInboxMessageNotFound = errors.New("inbox message not found")
 
 // InboxReader identifies who is reading the inbox: the owners the caller's
@@ -25,11 +25,11 @@ type InboxReader struct {
 	Subject string
 }
 
-// InboxMessage is an inbox message as the store holds it. UUID is the
-// payload document's uuid and identifies the message per recipient. Payload
-// is the JSON encoded document, opaque to the store. IsRead is the reading
-// subject's state when the message was read from the store, false on
-// insert.
+// InboxMessage is an inbox message as the store holds it. ID names the
+// message; UUID is the payload document's uuid, which makes a send
+// idempotent per recipient. Payload is the JSON encoded document, opaque to
+// the store. IsRead is the reading subject's state when the message was
+// read from the store, false on insert.
 type InboxMessage struct {
 	ID        int64
 	UUID      uuid.UUID

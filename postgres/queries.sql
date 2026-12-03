@@ -16,18 +16,17 @@ SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = @subject
-WHERE m.uuid = @uuid
+WHERE m.id = @id
       AND m.recipient = ANY(@owners::text[])
-      AND NOT COALESCE(s.hidden, false)
-ORDER BY m.id DESC
-LIMIT 1;
+      AND NOT COALESCE(s.hidden, false);
 
--- name: ListInboxMessageIDsForReader :many
-SELECT id
-FROM inbox_message
-WHERE uuid = @uuid
-      AND recipient = ANY(@owners::text[])
-ORDER BY id;
+-- name: GetInboxMessageHiddenForReader :one
+SELECT COALESCE(s.hidden, false)::bool AS hidden
+FROM inbox_message AS m
+     LEFT JOIN inbox_message_state AS s
+       ON s.message_id = m.id AND s.subject = @subject
+WHERE m.id = @id
+      AND m.recipient = ANY(@owners::text[]);
 
 -- name: GetInboxMessageForRecipient :one
 SELECT id, (payload = @payload::jsonb)::bool AS same_payload
@@ -42,19 +41,35 @@ INSERT INTO inbox_message(
       @id, @uuid, @recipient, @created, @created_by, @payload
 );
 
--- name: SetInboxReadState :exec
+-- name: SetInboxReadState :one
+-- Returns the message id only when the state changed. Unread is what a
+-- message without a state row already is, so that inserts nothing, and a
+-- message the subject hid takes no read state.
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-SELECT unnest(@message_ids::bigint[]), @subject, @is_read, false, @updated
+SELECT @message_id::bigint, @subject::text, @is_read::bool, false,
+       @updated::timestamptz
+WHERE @is_read::bool
+      OR EXISTS (
+         SELECT 1 FROM inbox_message_state AS s
+         WHERE s.message_id = @message_id::bigint
+               AND s.subject = @subject::text
+      )
 ON CONFLICT (message_id, subject) DO UPDATE
 SET is_read = EXCLUDED.is_read,
-    updated = EXCLUDED.updated;
+    updated = EXCLUDED.updated
+WHERE inbox_message_state.is_read <> EXCLUDED.is_read
+      AND NOT inbox_message_state.hidden
+RETURNING message_id;
 
--- name: HideInboxMessage :exec
+-- name: HideInboxMessage :one
+-- Returns the message id only when the message was not hidden yet.
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-SELECT unnest(@message_ids::bigint[]), @subject, false, true, @updated
+VALUES (@message_id, @subject, false, true, @updated)
 ON CONFLICT (message_id, subject) DO UPDATE
 SET hidden = true,
-    updated = EXCLUDED.updated;
+    updated = EXCLUDED.updated
+WHERE NOT inbox_message_state.hidden
+RETURNING message_id;
 
 -- name: GetLatestMessageId :one
 SELECT COALESCE(MAX(id), 0)::bigint AS latest_id

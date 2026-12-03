@@ -703,16 +703,14 @@ SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = $1
-WHERE m.uuid = $2
+WHERE m.id = $2
       AND m.recipient = ANY($3::text[])
       AND NOT COALESCE(s.hidden, false)
-ORDER BY m.id DESC
-LIMIT 1
 `
 
 type GetInboxMessageForReaderParams struct {
 	Subject string
-	UUID    uuid.UUID
+	ID      int64
 	Owners  []string
 }
 
@@ -727,7 +725,7 @@ type GetInboxMessageForReaderRow struct {
 }
 
 func (q *Queries) GetInboxMessageForReader(ctx context.Context, arg GetInboxMessageForReaderParams) (GetInboxMessageForReaderRow, error) {
-	row := q.db.QueryRow(ctx, getInboxMessageForReader, arg.Subject, arg.UUID, arg.Owners)
+	row := q.db.QueryRow(ctx, getInboxMessageForReader, arg.Subject, arg.ID, arg.Owners)
 	var i GetInboxMessageForReaderRow
 	err := row.Scan(
 		&i.ID,
@@ -764,6 +762,28 @@ func (q *Queries) GetInboxMessageForRecipient(ctx context.Context, arg GetInboxM
 	var i GetInboxMessageForRecipientRow
 	err := row.Scan(&i.ID, &i.SamePayload)
 	return i, err
+}
+
+const getInboxMessageHiddenForReader = `-- name: GetInboxMessageHiddenForReader :one
+SELECT COALESCE(s.hidden, false)::bool AS hidden
+FROM inbox_message AS m
+     LEFT JOIN inbox_message_state AS s
+       ON s.message_id = m.id AND s.subject = $1
+WHERE m.id = $2
+      AND m.recipient = ANY($3::text[])
+`
+
+type GetInboxMessageHiddenForReaderParams struct {
+	Subject string
+	ID      int64
+	Owners  []string
+}
+
+func (q *Queries) GetInboxMessageHiddenForReader(ctx context.Context, arg GetInboxMessageHiddenForReaderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, getInboxMessageHiddenForReader, arg.Subject, arg.ID, arg.Owners)
+	var hidden bool
+	err := row.Scan(&hidden)
+	return hidden, err
 }
 
 const getLatestEventLogId = `-- name: GetLatestEventLogId :one
@@ -895,23 +915,28 @@ func (q *Queries) GetSchema(ctx context.Context, arg GetSchemaParams) (DocumentS
 	return i, err
 }
 
-const hideInboxMessage = `-- name: HideInboxMessage :exec
+const hideInboxMessage = `-- name: HideInboxMessage :one
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-SELECT unnest($1::bigint[]), $2, false, true, $3
+VALUES ($1, $2, false, true, $3)
 ON CONFLICT (message_id, subject) DO UPDATE
 SET hidden = true,
     updated = EXCLUDED.updated
+WHERE NOT inbox_message_state.hidden
+RETURNING message_id
 `
 
 type HideInboxMessageParams struct {
-	MessageIds []int64
-	Subject    string
-	Updated    pgtype.Timestamptz
+	MessageID int64
+	Subject   string
+	Updated   pgtype.Timestamptz
 }
 
-func (q *Queries) HideInboxMessage(ctx context.Context, arg HideInboxMessageParams) error {
-	_, err := q.db.Exec(ctx, hideInboxMessage, arg.MessageIds, arg.Subject, arg.Updated)
-	return err
+// Returns the message id only when the message was not hidden yet.
+func (q *Queries) HideInboxMessage(ctx context.Context, arg HideInboxMessageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, hideInboxMessage, arg.MessageID, arg.Subject, arg.Updated)
+	var message_id int64
+	err := row.Scan(&message_id)
+	return message_id, err
 }
 
 const insertComment = `-- name: InsertComment :execrows
@@ -1514,39 +1539,6 @@ func (q *Queries) ListDocumentsMetadata(ctx context.Context, arg ListDocumentsMe
 	return items, nil
 }
 
-const listInboxMessageIDsForReader = `-- name: ListInboxMessageIDsForReader :many
-SELECT id
-FROM inbox_message
-WHERE uuid = $1
-      AND recipient = ANY($2::text[])
-ORDER BY id
-`
-
-type ListInboxMessageIDsForReaderParams struct {
-	UUID   uuid.UUID
-	Owners []string
-}
-
-func (q *Queries) ListInboxMessageIDsForReader(ctx context.Context, arg ListInboxMessageIDsForReaderParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, listInboxMessageIDsForReader, arg.UUID, arg.Owners)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listInboxMessages = `-- name: ListInboxMessages :many
 SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
        COALESCE(s.is_read, false)::bool AS is_read
@@ -2013,29 +2005,44 @@ func (q *Queries) ResolveCommentThread(ctx context.Context, arg ResolveCommentTh
 	return err
 }
 
-const setInboxReadState = `-- name: SetInboxReadState :exec
+const setInboxReadState = `-- name: SetInboxReadState :one
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-SELECT unnest($1::bigint[]), $2, $3, false, $4
+SELECT $1::bigint, $2::text, $3::bool, false,
+       $4::timestamptz
+WHERE $3::bool
+      OR EXISTS (
+         SELECT 1 FROM inbox_message_state AS s
+         WHERE s.message_id = $1::bigint
+               AND s.subject = $2::text
+      )
 ON CONFLICT (message_id, subject) DO UPDATE
 SET is_read = EXCLUDED.is_read,
     updated = EXCLUDED.updated
+WHERE inbox_message_state.is_read <> EXCLUDED.is_read
+      AND NOT inbox_message_state.hidden
+RETURNING message_id
 `
 
 type SetInboxReadStateParams struct {
-	MessageIds []int64
-	Subject    string
-	IsRead     bool
-	Updated    pgtype.Timestamptz
+	MessageID int64
+	Subject   string
+	IsRead    bool
+	Updated   pgtype.Timestamptz
 }
 
-func (q *Queries) SetInboxReadState(ctx context.Context, arg SetInboxReadStateParams) error {
-	_, err := q.db.Exec(ctx, setInboxReadState,
-		arg.MessageIds,
+// Returns the message id only when the state changed. Unread is what a
+// message without a state row already is, so that inserts nothing, and a
+// message the subject hid takes no read state.
+func (q *Queries) SetInboxReadState(ctx context.Context, arg SetInboxReadStateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, setInboxReadState,
+		arg.MessageID,
 		arg.Subject,
 		arg.IsRead,
 		arg.Updated,
 	)
-	return err
+	var message_id int64
+	err := row.Scan(&message_id)
+	return message_id, err
 }
 
 const touchCommentThread = `-- name: TouchCommentThread :exec

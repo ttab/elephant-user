@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/google/uuid"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/elephant/user/v1/userv1connect"
 	newsdoc_rpc "github.com/ttab/elephant-api/newsdoc"
@@ -24,20 +23,20 @@ type InboxStore interface {
 		ctx context.Context, message InboxMessage,
 	) (int64, error)
 	GetInboxMessage(
-		ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+		ctx context.Context, reader InboxReader, id int64,
 	) (InboxMessage, error)
 	ListInboxMessages(
 		ctx context.Context, reader InboxReader,
 		beforeID int64, size int64,
 	) ([]InboxMessage, error)
 	SetInboxReadState(
-		ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+		ctx context.Context, reader InboxReader, id int64,
 		isRead bool, updated time.Time,
-	) error
+	) (changed bool, err error)
 	HideInboxMessage(
-		ctx context.Context, reader InboxReader, messageUUID uuid.UUID,
+		ctx context.Context, reader InboxReader, id int64,
 		updated time.Time,
-	) error
+	) (changed bool, err error)
 }
 
 // InboxService implements the InboxService RPCs. Every RPC needs the user
@@ -91,6 +90,13 @@ func (s *InboxService) SendMessage(
 
 	if recipient == "" {
 		return nil, rpc.RequiredArgument("recipient")
+	}
+
+	// Only a recipient that readers can bring as a claim, and that the
+	// feed can carry as a key, can ever be listed or notified.
+	if !isFeedKey(recipient) {
+		return nil, rpc.InvalidArgumentf("recipient",
+			"%q is not a user, unit or org uri", recipient)
 	}
 
 	// A unit or org recipient follows the shared-write rule for settings
@@ -167,12 +173,11 @@ func (s *InboxService) GetMessage(
 		return nil, err
 	}
 
-	messageUUID, err := parseUUID("uuid", req.Msg.Uuid)
-	if err != nil {
-		return nil, err
+	if req.Msg.Id <= 0 {
+		return nil, rpc.InvalidArgument("id", "must be positive")
 	}
 
-	msg, err := s.store.GetInboxMessage(ctx, inboxReader(auth), messageUUID)
+	msg, err := s.store.GetInboxMessage(ctx, inboxReader(auth), req.Msg.Id)
 	if errors.Is(err, ErrInboxMessageNotFound) {
 		return nil, rpc.NotFound("no such inbox message")
 	}
@@ -237,13 +242,12 @@ func (s *InboxService) SetReadState(
 		return nil, err
 	}
 
-	messageUUID, err := parseUUID("uuid", req.Msg.Uuid)
-	if err != nil {
-		return nil, err
+	if req.Msg.Id <= 0 {
+		return nil, rpc.InvalidArgument("id", "must be positive")
 	}
 
-	err = s.store.SetInboxReadState(
-		ctx, inboxReader(auth), messageUUID, req.Msg.IsRead, time.Now(),
+	_, err = s.store.SetInboxReadState(
+		ctx, inboxReader(auth), req.Msg.Id, req.Msg.IsRead, time.Now(),
 	)
 	if errors.Is(err, ErrInboxMessageNotFound) {
 		return nil, rpc.NotFound("no such inbox message")
@@ -265,13 +269,12 @@ func (s *InboxService) HideMessage(
 		return nil, err
 	}
 
-	messageUUID, err := parseUUID("uuid", req.Msg.Uuid)
-	if err != nil {
-		return nil, err
+	if req.Msg.Id <= 0 {
+		return nil, rpc.InvalidArgument("id", "must be positive")
 	}
 
-	err = s.store.HideInboxMessage(
-		ctx, inboxReader(auth), messageUUID, time.Now(),
+	_, err = s.store.HideInboxMessage(
+		ctx, inboxReader(auth), req.Msg.Id, time.Now(),
 	)
 	if errors.Is(err, ErrInboxMessageNotFound) {
 		return nil, rpc.NotFound("no such inbox message")
