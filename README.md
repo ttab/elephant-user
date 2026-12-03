@@ -248,8 +248,9 @@ the `/twirp/` mount, waits for the next major release and for
 `NotificationsService.Stream`, which is served; the `Messages` RPC shapes stay
 frozen until the clients have moved to it.
 
-**More of the feed.** Settings, inbox and system messages write no feed rows
-yet, so unit and org keys only get rows from an `Ingest` that names them.
+**More of the feed.** Settings and system messages write no feed rows yet,
+so unit and org keys only get rows from an inbox send or an `Ingest` that
+names them.
 Feed rows have no read state. Each is a later change;
 [ADR-0003](docs/adr/0003-notification-feed-is-a-keyed-log.md) says what the
 feed's shape keeps open for them.

@@ -46,3 +46,18 @@ to the one the document already carries.
   payload uuid can learn that a recipient already has that message, by the
   id a same-payload push returns or the `already_exists` a different payload
   gets. With random uuids the exposure is negligible and accepted.
+
+## Revised
+
+- 2026-12: the inbox became a producer of the notification feed
+  ([ADR-0003](0003-notification-feed-is-a-keyed-log.md)). A send now takes
+  the recipient's feed sequence row after the counter and the insert, as its
+  last lock, and a read-state change or a hide takes its one state row, then
+  the subject's sequence row; `inbox_state_update` is gone, and cross-tab
+  sync is the `read`, `unread` and `hidden` feed rows. A message is
+  addressed by its id rather than its payload uuid, so a reader in two
+  recipients of one document has two messages with separate read state, as
+  the first consequence above already allows. The shared-row model, the
+  per-reader state and the counter as the first lock are unchanged. See the
+  Inbox messages section of
+  [`../architecture.md`](../architecture.md#inbox-messages).
