@@ -66,4 +66,6 @@ builder can call it unchanged.
   feed rows; the settings, inbox and system message families writing rows
   next to their polls; an outbox and builder. Thread participants and
   narrower subscriptions are decided in
-  [ADR-0004](0004-subscriptions-narrow-on-the-document.md).
+  [ADR-0004](0004-subscriptions-narrow-on-the-document.md). The inbox family
+  is decided: its writes produce rows, described under
+  [Inbox messages](../architecture.md#inbox-messages).

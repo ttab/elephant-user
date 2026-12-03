@@ -146,7 +146,9 @@ A name in reverse domain notation: lowercase labels that start with a letter,
 at least three joined by dots. A thread is created with one, possibly empty,
 such as `se.ecms.user.comments.factcheck`, fixed for its life; every event on
 the feed has one, saying what happened, such as
-`se.ecms.user.comments.created`. The service checks the shape, never the
+`se.ecms.user.comments.created`, or for the inbox
+`se.ecms.user.inbox.received`, `.read`, `.unread` and `.hidden`, whose rows
+carry the message's id in their meta. The service checks the shape, never the
 prefix. A label for clients; not a schema usage and not a permission.
 _Avoid_: Type, category
 

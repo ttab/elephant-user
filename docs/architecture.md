@@ -192,8 +192,9 @@ delivered. Two mechanisms, same principle:
   message committed after a client has read a page always has a higher id
   than anything on it, so it shows on top of the next list from the newest
   and never inside a range already paged through. The send takes the counter
-  first and locks nothing else, so the tail-of-transaction rule below does
-  not apply to it; see [Inbox messages](#inbox-messages).
+  first and the recipient's feed sequence row last, with no data row between,
+  so the tail-of-transaction rule below does not apply to the counter; see
+  [Inbox messages](#inbox-messages).
 - **Comments have no sequence id.** Threads and comments are keyed by
   client-made uuids, ordered inside a thread by `(created, uuid)` and listed
   by `updated`. Timestamps are safe for that because nothing tails comments
@@ -266,17 +267,19 @@ is its `id`, the one a send answers and a list carries: `GetMessage`,
 `SetReadState` and `HideMessage` take an `id` and act on that one message,
 and a missing or negative one is `invalid_argument` naming `id`. The payload
 document's uuid has two jobs only, the idempotency key of a send and the
-document the message is about. There is no poll: a client lists on
-start and, once the feed carries inbox rows, follows the inbox on
-`NotificationsService.Stream`.
+document the message is about. There is no poll: a client lists on start
+and follows the inbox on `NotificationsService.Stream`, through the feed
+rows below, each of which carries the message's id.
 
-`SendMessage(recipient, payload)` requires the `user` scope and a payload
-that validates against the `inbox` validator; a unit or org recipient
-additionally requires `doc_admin` and membership of the target, the
-shared-write rule `UpdateDocument` applies to a document owned by a unit or
-org. A recipient that is not a user, unit or org uri, which no reader's
-claims could ever name, is `invalid_argument` naming `recipient`.
-`created_by` is the token's `sub`. The payload document's `uuid`
+`SendMessage(recipient, payload)` requires the `user` scope, a `recipient`
+that is a user uri in one of its three forms, a `core://unit/` or a
+`core://org/` uri (`isFeedKey`, as `Ingest` requires of its recipient;
+anything else is `invalid_argument` naming `recipient`, since no reader
+could ever bring it as a claim) and a payload that validates against the
+`inbox` validator; a unit or org recipient additionally requires
+`doc_admin` and membership of the target, the shared-write rule
+`UpdateDocument` applies to a document owned by a unit or org. `created_by`
+is the token's `sub`. The payload document's `uuid`
 identifies the message per recipient: `(recipient, uuid)` is unique, a send
 whose pair exists with the same payload answers with the existing message and
 stores nothing, and one whose stored payload differs is `already_exists`.
@@ -286,10 +289,10 @@ touching the counter. Then one transaction: take the next id from
 `sequence_counter('inbox')`, look the uuid up again under the counter lock,
 insert, and answer with the uuid and the id; if the second lookup finds the
 message after all, the transaction rolls back so the reserved id is handed
-back. The counter is the first and only lock the send takes, so sends
-serialise on it and the uuid check cannot race another send of the same
-document; because the send locks no data row, it cannot deadlock against the
-eventlog writers either.
+back. The counter is the first lock the send takes, so sends serialise on it
+and the uuid check cannot race another send of the same document; the send
+locks no data row, so it cannot deadlock against the eventlog writers
+either.
 
 Reads span the caller's owner set, `sub` + `org` + `units`, the same
 `getAllOwners` list `PollEventLog` uses. `ListMessages(before_id, size)`
@@ -317,6 +320,30 @@ A document sent to two of a caller's owners, say their unit and themselves,
 is two messages with two ids, each with the caller's own read state: a list
 shows both, and marking one read leaves the other unread. Showing them as
 one is the client's business, which it can do on the payload uuid.
+
+**Every inbox write that changes something writes one feed row**, inside its
+own transaction, family `inbox`, about the message uuid with document type
+`core/inbox-message`, no refs, and the message's id in its meta under `id`,
+as a decimal string, so a client that receives a row gets the message with
+`GetMessage`. A send writes `se.ecms.user.inbox.received` under the
+recipient's key, the user, unit or org it was addressed to, with the sender
+as actor; the sender is not left out, so a send to their own key or to one
+of their units reaches them like any reader. `SetReadState` writes
+`se.ecms.user.inbox.read` or `se.ecms.user.inbox.unread` and `HideMessage`
+writes `se.ecms.user.inbox.hidden`, under the caller's own subject with the
+caller as actor, so the reader's other tabs follow along. A document sent to
+two of the reader's owners is two messages, so it is two `received` rows,
+and marking each read is two `read` rows, each with its own id. Nothing is
+written when nothing changed: a retried send that stored nothing, a read
+state the message already has (unread being what a message with no state
+row already is) or a hide of what is hidden; the state queries return the
+message id only when they changed the row, and no id writes no feed row.
+**The sequence row is the last lock**: a send takes the counter, inserts the
+message and takes the recipient's sequence row last; a state change takes
+its state row, then the subject's sequence row. No other writer takes the
+inbox counter, and every feed writer takes its sequence rows last and in
+sorted key order, so inbox and comment writes to the same keys cannot
+deadlock (`TestConcurrentInboxAndCommentFeedWrites`).
 
 ### System messages
 
@@ -354,7 +381,7 @@ its own commit-ordered ids from its `notification_sequence` row (see
 [Ids that tail correctly](#ids-that-tail-correctly)); there is no order across
 keys and none is needed.
 
-**Who writes rows, under which keys.** Two producers write today:
+**Who writes rows, under which keys.** Three producers write today:
 
 - `Ingest`, for a producer outside the service holding the `user_notify`
   scope. Without `recipient` it writes under every subject with a live
@@ -366,10 +393,13 @@ keys and none is needed.
   the thread's participants through the thread subscriptions the writes
   make, and each newly mentioned user, minus the actor (see
   [Comments](#comments)).
+- Inbox writes: a send under the recipient's key, which may be a unit or an
+  org, and a read-state change or a hide under the caller's own subject (see
+  [Inbox messages](#inbox-messages)).
 
-`NotificationFamily` also names `settings`, `inbox` and `messages`, reserved
-for those families when they write rows next to their polls; until then the
-unit and org keys receive rows only from an `Ingest` that names one.
+`NotificationFamily` also names `settings` and `messages`, reserved for those
+families; settings documents, properties and system messages write no rows,
+so they reach a reader only through their own polls.
 
 **Subscriptions are resolved at write time.** A subscription is a row keyed
 on the tuple `(subject, document_uuid, kind_prefix, ref_uuid, doc_only)`
@@ -411,9 +441,9 @@ comment writes, for `THREAD_SUBSCRIPTION_TTL` (see [Comments](#comments)).
 
 **The write path.** `insertNotifications` is the feed's one writer, called by
 `Ingest` through `InsertNotifications` in a transaction of its own and by the
-comment store inside the comment's transaction, once per write with all of
-the write's events, each with its own keys. In that transaction it drops,
-per event, the keys that already have a row for that event, walks the union
+comment and inbox stores inside the write's own transaction, once per write
+with all of the write's events, each with its own keys. In that transaction
+it drops, per event, the keys that already have a row for that event, walks the union
 of the remaining keys in sorted order and takes an id from each key's
 sequence row for every event that addresses the key, in the caller's order,
 stamps `created` once, inserts one row per event and key with
@@ -724,7 +754,7 @@ connection per replica (`pg.Subscriber` on the direct pool):
 | `event_log_update` | every eventlog writer | `PollEventLog` handlers whose owner set contains the row's owner |
 | `schema_update` | generation activation | validator reload loop, `GetActiveConfigGeneration` long-polls |
 | `deprecation_update` | `UpdateDeprecation` | validator reload loop |
-| `notification_update` | the feed fan-out, from `Ingest` and every comment write, once per key written, payload `{key, id}` | `Stream` handlers whose key set contains the key |
+| `notification_update` | the feed fan-out, from `Ingest` and every comment or inbox write, once per key written, payload `{key, id}` | `Stream` handlers whose key set contains the key |
 
 `pg_notify` is always issued inside the writing transaction; Postgres delivers
 it at commit and discards it on rollback. **LISTEN is a session-level command
