@@ -56,10 +56,11 @@ _Avoid_: Group lookup, directory
 **Inbox message**:
 A durable NewsDoc document of type `core/inbox-message` addressed to a
 recipient, kept six months, with one row however many readers it has, served
-by `InboxService`. Its identity per recipient is the document's uuid, which is
-also its handle in the RPCs; its `uri` is `core://inbox-message/<uuid>`. The
-same uuid sent to two recipients is two messages, and a reader who is both
-sees two. Its id is a page key for `ListMessages`, nothing else.
+by `InboxService`. Its id names it in the RPCs and pages `ListMessages`. The
+document's uuid makes a send idempotent per recipient; its `uri` is
+`core://inbox-message/<uuid>`. The same uuid sent to two recipients is two
+messages with two ids, and a reader who is both sees two, each with its own
+read state.
 _Avoid_: Notification (that is a feed row), mail, inbox item
 
 **Broadcast**:
@@ -70,7 +71,7 @@ _Avoid_: Mass message, announcement (that is a use, not the term)
 **Read state**:
 One reader's `is_read` and `hidden` flags for one message, in
 `inbox_message_state`. Absent means unread and visible. `SetReadState` sets
-`is_read` on every message with the uuid among the reader's owners.
+`is_read` on the one message its id names; a hidden message takes none.
 _Avoid_: Message status, flags
 
 **Hide**:

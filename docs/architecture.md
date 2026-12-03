@@ -186,8 +186,9 @@ delivered. Two mechanisms, same principle:
   id order too.
 - **Inbox message ids** come from the same counter table, row `inbox`
   (`schema/005_inbox_broadcast.sql`): one commit-ordered id space across every
-  recipient. Nothing tails them any more; they are the page key of
-  `ListMessages`, and commit order is what keeps the paging honest: a
+  recipient. Nothing tails them any more; an id names its message in the
+  `InboxService` RPCs and is the page key of `ListMessages`, and commit
+  order is what keeps the paging honest: a
   message committed after a client has read a page always has a higher id
   than anything on it, so it shows on top of the next list from the newest
   and never inside a range already paged through. The send takes the counter
@@ -261,9 +262,11 @@ claims at read time, exactly as shared settings documents are
 
 The inbox is served by `elephant.user.v1.InboxService`, Connect only
 (`internal/inbox_service.go`, `internal/inbox_store.go`). A message's handle
-is its payload document's uuid: `GetMessage`, `SetReadState` and
-`HideMessage` take a `uuid`, and a missing or malformed one is
-`invalid_argument` naming the field. There is no poll: a client lists on
+is its `id`, the one a send answers and a list carries: `GetMessage`,
+`SetReadState` and `HideMessage` take an `id` and act on that one message,
+and a missing or negative one is `invalid_argument` naming `id`. The payload
+document's uuid has two jobs only, the idempotency key of a send and the
+document the message is about. There is no poll: a client lists on
 start and, once the feed carries inbox rows, follows the inbox on
 `NotificationsService.Stream`.
 
@@ -271,7 +274,9 @@ start and, once the feed carries inbox rows, follows the inbox on
 that validates against the `inbox` validator; a unit or org recipient
 additionally requires `doc_admin` and membership of the target, the
 shared-write rule `UpdateDocument` applies to a document owned by a unit or
-org. `created_by` is the token's `sub`. The payload document's `uuid`
+org. A recipient that is not a user, unit or org uri, which no reader's
+claims could ever name, is `invalid_argument` naming `recipient`.
+`created_by` is the token's `sub`. The payload document's `uuid`
 identifies the message per recipient: `(recipient, uuid)` is unique, a send
 whose pair exists with the same payload answers with the existing message and
 stores nothing, and one whose stored payload differs is `already_exists`.
@@ -291,21 +296,27 @@ Reads span the caller's owner set, `sub` + `org` + `units`, the same
 selects `recipient = ANY(owners)`, newest first, left-joins the caller's
 state row, drops what the caller has hidden and reports `is_read` from the
 state row (false when absent). `before_id` 0 lists from the newest; the
-`id` of the last message on a page is the `before_id` of the next. The id is
-a page key and nothing else. `size` defaults to 10 and is clamped to 100.
-`GetMessage(uuid)` answers the same row shape for one message, or
-`not_found` when no message with that uuid is addressed to one of the
-caller's owners or the caller hid it. Each message names the recipient it was
+`id` of the last message on a page is the `before_id` of the next. `size`
+defaults to 10 and is clamped to 100. `GetMessage(id)` answers the same row
+shape for one message, or `not_found` when the message is not addressed to
+one of the caller's owners or the caller hid it. Each message names the recipient it was
 addressed to, so a client can show "to your unit".
 
-A uuid sent to two of a caller's owners, say their unit and themselves, is
-two messages with two ids, and a list shows both. `GetMessage` answers the
-newest. `SetReadState(uuid, is_read)` upserts the caller's state row on every
-message with that uuid among the caller's owners, and `HideMessage(uuid)` sets
-`hidden` on them: a hide is for the caller and leaves the messages for every
-other reader. Both answer `not_found` when there is no such message, so a
-uuid in somebody else's inbox is indistinguishable from a missing one. The
-six-month cleaner deletes the message rows and the state rows cascade.
+`SetReadState(id, is_read)` upserts the caller's state row on the message,
+and `HideMessage(id)` sets `hidden` on it: a hide is for the caller and
+leaves the message for every other reader. Setting the state a message
+already has writes nothing, and unread is what a message without a state row
+already is, so that creates none. A hidden message is gone for the caller:
+`SetReadState` answers `not_found` for it as `GetMessage` does, while hiding
+it again changes nothing and answers ok. All three answer `not_found` for a
+message not addressed to one of the caller's owners, so an id in somebody
+else's inbox is indistinguishable from a missing one. The six-month cleaner
+deletes the message rows and the state rows cascade.
+
+A document sent to two of a caller's owners, say their unit and themselves,
+is two messages with two ids, each with the caller's own read state: a list
+shows both, and marking one read leaves the other unread. Showing them as
+one is the client's business, which it can do on the payload uuid.
 
 ### System messages
 

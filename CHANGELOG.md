@@ -12,7 +12,14 @@ detail. Earlier history is not reconstructed.
 `SendMessage`, `GetMessage`, `ListMessages`, `SetReadState` and
 `HideMessage` replace `PushInboxMessage`, `ListInboxMessages`,
 `UpdateInboxMessage` and `DeleteInboxMessage`. A message's handle is its
-payload uuid, not its id; the id is only the page key of `ListMessages`.
+`id`, as `SendMessage` answers it and `ListMessages` lists it:
+`GetMessage`, `SetReadState` and `HideMessage` take `id` and act on that one
+message. A document sent to two of a reader's owners, say their unit and
+themselves, is two messages with two read states; collapsing them on the
+payload uuid is the client's business. A `recipient` that is not a user,
+unit or org uri is `invalid_argument`, as for `Ingest`. A hidden message is
+`not_found` to `GetMessage` and `SetReadState`, and hiding it again changes
+nothing.
 `PollInboxMessages` is gone without a replacement RPC: clients follow the
 inbox on `NotificationsService.Stream`, whose inbox rows arrive in this same
 release. The `inbox_message_update` and `inbox_state_update` NOTIFY channels
@@ -40,7 +47,7 @@ Changes:
   be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
   convention with the message uuid as the one id segment, instead of
   `message://inbox/...`.
-- Dependency upgrades: elephant-api to v0.33.2-0.20261202144316-c94f92c326dd,
+- Dependency upgrades: elephant-api to v0.33.2-0.20261203154145-925dcf1caad2,
   eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
   libraries.
 

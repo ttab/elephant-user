@@ -180,8 +180,8 @@ Every send serialises on the one counter row, which is what makes the
 recipients. A retried send after a lost response is answered with the
 existing message; the same uuid with a different payload is refused. A
 `SetReadState` or `HideMessage` by one member writes that member's
-`inbox_message_state` row on every message with the uuid among the member's
-owners. Nothing wakes a reader: there is no inbox poll and no inbox NOTIFY
+`inbox_message_state` row on the one message the id names, and only when the
+state changes. Nothing wakes a reader: there is no inbox poll and no inbox NOTIFY
 channel.
 
 ### 3. Schema activation
