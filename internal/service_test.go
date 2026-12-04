@@ -60,89 +60,6 @@ func TestService(t *testing.T) {
 
 	wg := sync.WaitGroup{}
 
-	// Inbox messages
-
-	wg.Go(func() {
-		polledInboxMessages1, err := eu.Messages.PollInboxMessages(authCtx, &user.PollInboxMessagesRequest{})
-		test.Mustf(t, err, "poll inbox messages")
-
-		test.MessageAgainstGolden(t, regenerate, polledInboxMessages1,
-			filepath.Join(testData, "poll_inbox_messages_1.json"), test.IgnoreTimestamps{})
-	})
-
-	time.Sleep(50 * time.Millisecond) // Let the polling listeners to be registered before triggering.
-
-	_, err := eu.Messages.PushInboxMessage(authCtx, &user.PushInboxMessageRequest{
-		Recipient: recipient,
-		Payload: &newsdoc.Document{
-			Uuid:  "3b482036-39fb-584d-8477-111111111111",
-			Type:  "core/inbox-message",
-			Uri:   "message://inbox/1",
-			Title: "Inbox Message 1",
-			Content: []*newsdoc.Block{
-				{
-					Type: "core/text",
-					Data: map[string]string{
-						"text": "Inbox Message Body",
-					},
-				},
-			},
-		},
-	})
-	test.Mustf(t, err, "push inbox message")
-
-	time.Sleep(50 * time.Millisecond) // Prevent subsequent writes from being included in the poll response.
-
-	_, err = eu.Messages.PushInboxMessage(authCtx, &user.PushInboxMessageRequest{
-		Recipient: recipient,
-		Payload: &newsdoc.Document{
-			Uuid:  "3b482036-39fb-584d-8477-222222222222",
-			Type:  "core/inbox-message",
-			Uri:   "message://inbox/2",
-			Title: "Inbox Message 2",
-		},
-	})
-	test.Mustf(t, err, "push inbox message")
-
-	_, err = eu.Messages.PushInboxMessage(authCtx, &user.PushInboxMessageRequest{
-		Recipient: recipient,
-		Payload: &newsdoc.Document{
-			Uuid:  "3b482036-39fb-584d-8477-333333333333",
-			Type:  "core/inbox-message",
-			Uri:   "message://inbox/3",
-			Title: "Inbox Message 3",
-		},
-	})
-	test.Mustf(t, err, "push inbox message")
-
-	_, err = eu.Messages.UpdateInboxMessage(authCtx, &user.UpdateInboxMessageRequest{
-		Id:     1,
-		IsRead: true,
-	})
-	test.Mustf(t, err, "mark inbox message as read")
-
-	listedInboxMessages1, err := eu.Messages.ListInboxMessages(authCtx, &user.ListInboxMessagesRequest{})
-	test.Mustf(t, err, "list inbox messages")
-	test.MessageAgainstGolden(t, regenerate, listedInboxMessages1,
-		filepath.Join(testData, "list_inbox_messages_1.json"), test.IgnoreTimestamps{})
-
-	listedInboxMessages2, err := eu.Messages.ListInboxMessages(authCtx, &user.ListInboxMessagesRequest{
-		BeforeId: 3,
-	})
-	test.Mustf(t, err, "list inbox messages before id")
-	test.MessageAgainstGolden(t, regenerate, listedInboxMessages2,
-		filepath.Join(testData, "list_inbox_messages_2.json"), test.IgnoreTimestamps{})
-
-	_, err = eu.Messages.DeleteInboxMessage(authCtx, &user.DeleteInboxMessageRequest{
-		Id: 1,
-	})
-	test.Mustf(t, err, "delete inbox message")
-
-	listedInboxMessages3, err := eu.Messages.ListInboxMessages(authCtx, &user.ListInboxMessagesRequest{})
-	test.Mustf(t, err, "list inbox messages after deletion")
-	test.MessageAgainstGolden(t, regenerate, listedInboxMessages3,
-		filepath.Join(testData, "list_inbox_messages_3.json"), test.IgnoreTimestamps{})
-
 	// Messages
 
 	wg.Go(func() {
@@ -155,7 +72,7 @@ func TestService(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond) // Let the polling listeners to be registered before triggering.
 
-	_, err = eu.Messages.PushMessage(authCtx, &user.PushMessageRequest{
+	_, err := eu.Messages.PushMessage(authCtx, &user.PushMessageRequest{
 		Recipient: recipient,
 		Type:      "validation_error",
 		DocUuid:   "f6106dd5-db55-596a-bc26-d7f3bdf783e5",
@@ -396,6 +313,8 @@ type TestElephantUser struct {
 	// Notifications is a Connect client whatever the stack: the service
 	// has no Twirp mount.
 	Notifications userv1connect.NotificationsServiceClient
+	// Inbox is a Connect client whatever the stack, like Notifications.
+	Inbox userv1connect.InboxServiceClient
 	// Repository is the stand-in for elephant-repository that answers
 	// the comments service's permission lookups.
 	Repository *repositoryStub
@@ -567,7 +486,8 @@ func startElephantUser(
 			Issuer: "test",
 		})
 
-	messagesService := internal.NewMessagesService(store, validator)
+	messagesService := internal.NewMessagesService(store)
+	inboxService := internal.NewInboxService(store, validator)
 	settingsService := internal.NewSettingsService(store, validator)
 	configurationService := internal.NewConfigurationService(logger, store)
 
@@ -614,6 +534,7 @@ func startElephantUser(
 			ConfigurationService: configurationService,
 			CommentsService:      commentsService,
 			NotificationsService: notificationsService,
+			InboxService:         inboxService,
 			TestServerStarted: func() {
 				close(started)
 			},
@@ -651,9 +572,11 @@ func startElephantUser(
 
 	clients := newClients(stack, client, baseURL)
 
-	// The notifications service is Connect only, so its client is the
-	// same on both stacks.
+	// The notifications and inbox services are Connect only, so their
+	// clients are the same on both stacks.
 	notifications := userv1connect.NewNotificationsServiceClient(
+		client, baseURL, connect.WithInterceptors(rpc.PropagateHeaders()))
+	inbox := userv1connect.NewInboxServiceClient(
 		client, baseURL, connect.WithInterceptors(rpc.PropagateHeaders()))
 
 	return TestElephantUser{
@@ -664,6 +587,7 @@ func startElephantUser(
 		Configuration:   clients.Configuration,
 		Comments:        clients.Comments,
 		Notifications:   notifications,
+		Inbox:           inbox,
 		Repository:      repository,
 		Stack:           stack,
 		Client:          client,

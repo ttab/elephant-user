@@ -697,54 +697,93 @@ func (q *Queries) GetEventLogEntriesAfterId(ctx context.Context, arg GetEventLog
 	return items, nil
 }
 
-const getInboxMessageByUUID = `-- name: GetInboxMessageByUUID :one
+const getInboxMessageForReader = `-- name: GetInboxMessageForReader :one
+SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
+       COALESCE(s.is_read, false)::bool AS is_read
+FROM inbox_message AS m
+     LEFT JOIN inbox_message_state AS s
+       ON s.message_id = m.id AND s.subject = $1
+WHERE m.id = $2
+      AND m.recipient = ANY($3::text[])
+      AND NOT COALESCE(s.hidden, false)
+`
+
+type GetInboxMessageForReaderParams struct {
+	Subject string
+	ID      int64
+	Owners  []string
+}
+
+type GetInboxMessageForReaderRow struct {
+	ID        int64
+	UUID      uuid.UUID
+	Recipient string
+	Created   pgtype.Timestamptz
+	CreatedBy string
+	Payload   []byte
+	IsRead    bool
+}
+
+func (q *Queries) GetInboxMessageForReader(ctx context.Context, arg GetInboxMessageForReaderParams) (GetInboxMessageForReaderRow, error) {
+	row := q.db.QueryRow(ctx, getInboxMessageForReader, arg.Subject, arg.ID, arg.Owners)
+	var i GetInboxMessageForReaderRow
+	err := row.Scan(
+		&i.ID,
+		&i.UUID,
+		&i.Recipient,
+		&i.Created,
+		&i.CreatedBy,
+		&i.Payload,
+		&i.IsRead,
+	)
+	return i, err
+}
+
+const getInboxMessageForRecipient = `-- name: GetInboxMessageForRecipient :one
 SELECT id, (payload = $1::jsonb)::bool AS same_payload
 FROM inbox_message
 WHERE recipient = $2
       AND uuid = $3
 `
 
-type GetInboxMessageByUUIDParams struct {
+type GetInboxMessageForRecipientParams struct {
 	Payload   []byte
 	Recipient string
 	UUID      uuid.UUID
 }
 
-type GetInboxMessageByUUIDRow struct {
+type GetInboxMessageForRecipientRow struct {
 	ID          int64
 	SamePayload bool
 }
 
-func (q *Queries) GetInboxMessageByUUID(ctx context.Context, arg GetInboxMessageByUUIDParams) (GetInboxMessageByUUIDRow, error) {
-	row := q.db.QueryRow(ctx, getInboxMessageByUUID, arg.Payload, arg.Recipient, arg.UUID)
-	var i GetInboxMessageByUUIDRow
+func (q *Queries) GetInboxMessageForRecipient(ctx context.Context, arg GetInboxMessageForRecipientParams) (GetInboxMessageForRecipientRow, error) {
+	row := q.db.QueryRow(ctx, getInboxMessageForRecipient, arg.Payload, arg.Recipient, arg.UUID)
+	var i GetInboxMessageForRecipientRow
 	err := row.Scan(&i.ID, &i.SamePayload)
 	return i, err
 }
 
-const getInboxMessageForReader = `-- name: GetInboxMessageForReader :one
-SELECT id, recipient, created_by
-FROM inbox_message
-WHERE id = $1
-      AND recipient = ANY($2::text[])
+const getInboxMessageHiddenForReader = `-- name: GetInboxMessageHiddenForReader :one
+SELECT COALESCE(s.hidden, false)::bool AS hidden
+FROM inbox_message AS m
+     LEFT JOIN inbox_message_state AS s
+       ON s.message_id = m.id AND s.subject = $1
+WHERE m.id = $2
+      AND m.recipient = ANY($3::text[])
 `
 
-type GetInboxMessageForReaderParams struct {
-	ID     int64
-	Owners []string
+type GetInboxMessageHiddenForReaderParams struct {
+	Subject string
+	ID      int64
+	Owners  []string
 }
 
-type GetInboxMessageForReaderRow struct {
-	ID        int64
-	Recipient string
-	CreatedBy string
-}
-
-func (q *Queries) GetInboxMessageForReader(ctx context.Context, arg GetInboxMessageForReaderParams) (GetInboxMessageForReaderRow, error) {
-	row := q.db.QueryRow(ctx, getInboxMessageForReader, arg.ID, arg.Owners)
-	var i GetInboxMessageForReaderRow
-	err := row.Scan(&i.ID, &i.Recipient, &i.CreatedBy)
-	return i, err
+func (q *Queries) GetInboxMessageHiddenForReader(ctx context.Context, arg GetInboxMessageHiddenForReaderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, getInboxMessageHiddenForReader, arg.Subject, arg.ID, arg.Owners)
+	var hidden bool
+	err := row.Scan(&hidden)
+	return hidden, err
 }
 
 const getLatestEventLogId = `-- name: GetLatestEventLogId :one
@@ -758,19 +797,6 @@ func (q *Queries) GetLatestEventLogId(ctx context.Context, owners []string) (int
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const getLatestInboxMessageId = `-- name: GetLatestInboxMessageId :one
-SELECT COALESCE(MAX(id), 0)::bigint AS latest_id
-FROM inbox_message
-WHERE recipient = ANY($1::text[])
-`
-
-func (q *Queries) GetLatestInboxMessageId(ctx context.Context, owners []string) (int64, error) {
-	row := q.db.QueryRow(ctx, getLatestInboxMessageId, owners)
-	var latest_id int64
-	err := row.Scan(&latest_id)
-	return latest_id, err
 }
 
 const getLatestMessageId = `-- name: GetLatestMessageId :one
@@ -889,12 +915,14 @@ func (q *Queries) GetSchema(ctx context.Context, arg GetSchemaParams) (DocumentS
 	return i, err
 }
 
-const hideInboxMessage = `-- name: HideInboxMessage :exec
+const hideInboxMessage = `-- name: HideInboxMessage :one
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
 VALUES ($1, $2, false, true, $3)
 ON CONFLICT (message_id, subject) DO UPDATE
 SET hidden = true,
     updated = EXCLUDED.updated
+WHERE NOT inbox_message_state.hidden
+RETURNING message_id
 `
 
 type HideInboxMessageParams struct {
@@ -903,9 +931,12 @@ type HideInboxMessageParams struct {
 	Updated   pgtype.Timestamptz
 }
 
-func (q *Queries) HideInboxMessage(ctx context.Context, arg HideInboxMessageParams) error {
-	_, err := q.db.Exec(ctx, hideInboxMessage, arg.MessageID, arg.Subject, arg.Updated)
-	return err
+// Returns the message id only when the message was not hidden yet.
+func (q *Queries) HideInboxMessage(ctx context.Context, arg HideInboxMessageParams) (int64, error) {
+	row := q.db.QueryRow(ctx, hideInboxMessage, arg.MessageID, arg.Subject, arg.Updated)
+	var message_id int64
+	err := row.Scan(&message_id)
+	return message_id, err
 }
 
 const insertComment = `-- name: InsertComment :execrows
@@ -1508,70 +1539,7 @@ func (q *Queries) ListDocumentsMetadata(ctx context.Context, arg ListDocumentsMe
 	return items, nil
 }
 
-const listInboxMessagesAfterId = `-- name: ListInboxMessagesAfterId :many
-SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
-       COALESCE(s.is_read, false)::bool AS is_read
-FROM inbox_message AS m
-     LEFT JOIN inbox_message_state AS s
-       ON s.message_id = m.id AND s.subject = $1
-WHERE m.recipient = ANY($2::text[])
-      AND m.id > $3
-      AND NOT COALESCE(s.hidden, false)
-ORDER BY m.id ASC
-LIMIT $4::bigint
-`
-
-type ListInboxMessagesAfterIdParams struct {
-	Subject string
-	Owners  []string
-	AfterID int64
-	Limit   int64
-}
-
-type ListInboxMessagesAfterIdRow struct {
-	ID        int64
-	UUID      uuid.UUID
-	Recipient string
-	Created   pgtype.Timestamptz
-	CreatedBy string
-	Payload   []byte
-	IsRead    bool
-}
-
-func (q *Queries) ListInboxMessagesAfterId(ctx context.Context, arg ListInboxMessagesAfterIdParams) ([]ListInboxMessagesAfterIdRow, error) {
-	rows, err := q.db.Query(ctx, listInboxMessagesAfterId,
-		arg.Subject,
-		arg.Owners,
-		arg.AfterID,
-		arg.Limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListInboxMessagesAfterIdRow
-	for rows.Next() {
-		var i ListInboxMessagesAfterIdRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.UUID,
-			&i.Recipient,
-			&i.Created,
-			&i.CreatedBy,
-			&i.Payload,
-			&i.IsRead,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listInboxMessagesBeforeId = `-- name: ListInboxMessagesBeforeId :many
+const listInboxMessages = `-- name: ListInboxMessages :many
 SELECT m.id, m.uuid, m.recipient, m.created, m.created_by, m.payload,
        COALESCE(s.is_read, false)::bool AS is_read
 FROM inbox_message AS m
@@ -1584,14 +1552,14 @@ ORDER BY m.id DESC
 LIMIT $4::bigint
 `
 
-type ListInboxMessagesBeforeIdParams struct {
+type ListInboxMessagesParams struct {
 	Subject  string
 	Owners   []string
 	BeforeID int64
 	Limit    int64
 }
 
-type ListInboxMessagesBeforeIdRow struct {
+type ListInboxMessagesRow struct {
 	ID        int64
 	UUID      uuid.UUID
 	Recipient string
@@ -1601,8 +1569,8 @@ type ListInboxMessagesBeforeIdRow struct {
 	IsRead    bool
 }
 
-func (q *Queries) ListInboxMessagesBeforeId(ctx context.Context, arg ListInboxMessagesBeforeIdParams) ([]ListInboxMessagesBeforeIdRow, error) {
-	rows, err := q.db.Query(ctx, listInboxMessagesBeforeId,
+func (q *Queries) ListInboxMessages(ctx context.Context, arg ListInboxMessagesParams) ([]ListInboxMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listInboxMessages,
 		arg.Subject,
 		arg.Owners,
 		arg.BeforeID,
@@ -1612,9 +1580,9 @@ func (q *Queries) ListInboxMessagesBeforeId(ctx context.Context, arg ListInboxMe
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListInboxMessagesBeforeIdRow
+	var items []ListInboxMessagesRow
 	for rows.Next() {
-		var i ListInboxMessagesBeforeIdRow
+		var i ListInboxMessagesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UUID,
@@ -2037,29 +2005,44 @@ func (q *Queries) ResolveCommentThread(ctx context.Context, arg ResolveCommentTh
 	return err
 }
 
-const setInboxMessageRead = `-- name: SetInboxMessageRead :exec
+const setInboxReadState = `-- name: SetInboxReadState :one
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
-VALUES ($1, $2, $3, false, $4)
+SELECT $1::bigint, $2::text, $3::bool, false,
+       $4::timestamptz
+WHERE $3::bool
+      OR EXISTS (
+         SELECT 1 FROM inbox_message_state AS s
+         WHERE s.message_id = $1::bigint
+               AND s.subject = $2::text
+      )
 ON CONFLICT (message_id, subject) DO UPDATE
 SET is_read = EXCLUDED.is_read,
     updated = EXCLUDED.updated
+WHERE inbox_message_state.is_read <> EXCLUDED.is_read
+      AND NOT inbox_message_state.hidden
+RETURNING message_id
 `
 
-type SetInboxMessageReadParams struct {
+type SetInboxReadStateParams struct {
 	MessageID int64
 	Subject   string
 	IsRead    bool
 	Updated   pgtype.Timestamptz
 }
 
-func (q *Queries) SetInboxMessageRead(ctx context.Context, arg SetInboxMessageReadParams) error {
-	_, err := q.db.Exec(ctx, setInboxMessageRead,
+// Returns the message id only when the state changed. Unread is what a
+// message without a state row already is, so that inserts nothing, and a
+// message the subject hid takes no read state.
+func (q *Queries) SetInboxReadState(ctx context.Context, arg SetInboxReadStateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, setInboxReadState,
 		arg.MessageID,
 		arg.Subject,
 		arg.IsRead,
 		arg.Updated,
 	)
-	return err
+	var message_id int64
+	err := row.Scan(&message_id)
+	return message_id, err
 }
 
 const touchCommentThread = `-- name: TouchCommentThread :exec

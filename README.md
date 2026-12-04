@@ -1,31 +1,35 @@
 # The Elephant User API
 
-elephant-user is the per-user data service of the Elephant editorial system,
-written in Go. It stores what belongs to a person rather than to a document:
+elephant-user is the per-user interaction layer of the Elephant editorial
+system, written in Go. It holds three kinds of thing. What a person owns:
 **settings documents** (view configurations such as filters and searches,
-validated newsdoc payloads keyed by owner, application, type and key),
-**properties** (flat key-value preferences), **inbox messages** (durable
-newsdoc documents with a read flag), **system messages** (ephemeral
-notifications such as error toasts) and **comments** (threads of comments on
-repository documents, with access decided by the caller's permissions on the
-document in elephant-repository). Everything lives in Postgres and is served
-over Twirp and Connect as four services: `Settings`, `Messages`, `Comments` and
-`Configuration`. A fifth, `NotificationsService`, is Connect only: users
-subscribe to documents, broadly or narrowed by kind prefix, ref or
-document-only (`Subscribe`, `Unsubscribe`, `ListSubscriptions`), producers
-record events with `Ingest`, which only the `user_notify` scope may call,
-comment writes record their own for the matching subscribers and the
-mentioned users and subscribe the thread's authors and mentioned users to
-it, and a user lists the rows under its sub, org and units with
-`ListNotifications` and receives them as they are written on one long-lived
-`Stream`. Every other RPC needs the `user` scope.
+validated newsdoc payloads keyed by owner, application, type and key) and
+**properties** (flat key-value preferences), which an org or a unit can own
+too, so a desk shares them. What reaches a person: **inbox messages**
+addressed to a user, a unit or an org, **system messages** such as error
+toasts, and the **notification feed**, which tells a user, unit or org what
+happened to the documents and threads they follow. And what people say about
+documents: **comment threads** on repository documents, with access decided
+by the repository. It knows a person only through the claims of their token
+and keeps no membership directory.
 
-Two things make it more than a CRUD service. Settings documents can be owned by
-an organisation or a unit as well as a user, so a filter set can be shared
-across a desk, and changes to documents and properties are written to an
-eventlog that clients tail with long-polling `PollEventLog` to keep open tabs
-in sync. Validation schemas are not baked in: they live in Postgres as
-**config generations**, are managed through the `Configuration` API, and every
+Everything lives in Postgres. Four services, `Settings`, `Messages`,
+`Comments` and `Configuration`, are served over both Twirp and Connect; two
+more in the versioned package, `NotificationsService` and `InboxService`, are
+Connect only. Every RPC needs the `user` scope except that `Ingest` takes
+`user_notify` and nothing else, writes to a shared document or a unit or org
+inbox also need `doc_admin`, and config generations need `schema_admin`.
+
+Three things make it more than a CRUD service. Changes to settings documents
+and properties are written to an eventlog that clients tail with
+long-polling `PollEventLog` to keep open tabs in sync, and the notification
+feed is a log per user, unit and org: users subscribe to documents, broadly
+or narrowed by kind, ref or document-only, producers record events with
+`Ingest`, comment writes record their own for the matching subscribers and
+the mentioned users, and a client receives its rows on one long-lived
+`Stream` (see [The notification feed](docs/architecture.md#the-notification-feed)).
+Validation schemas are not baked in: they live in Postgres as **config
+generations**, are managed through the `Configuration` API, and every
 replica hot-reloads its validators when the active generation changes. And
 access to a comment thread is not decided here at all: the service asks
 elephant-repository what the caller may do with the document the thread is
@@ -63,9 +67,12 @@ cmd/user/                  the service binary: flags, pools, wiring
 internal/
   access.go                scopes, owner checks and subject, unit and org uri shapes shared by the handlers
   handlers.go              helpers shared by the handlers: uuid arguments, validation errors, payload decoding, poll wait errors
-  messages.go              messages feature contract: types and events
-  messages_service.go      Messages handlers and the MessagesStore interface they consume
-  messages_store.go        PGStore: messages and inbox
+  messages.go              system messages contract: types and events
+  messages_service.go      Messages handlers (PushMessage, PollMessages) and the MessagesStore interface they consume
+  messages_store.go        PGStore: system messages
+  inbox.go                 inbox contract: messages, readers, errors
+  inbox_service.go         InboxService handlers and the InboxStore interface they consume
+  inbox_store.go           PGStore: inbox messages and per-reader state
   settings.go              settings feature contract: types, events, errors
   settings_service.go      Settings handlers and the SettingsStore interface they consume
   settings_store.go        PGStore: documents, properties, eventlog
@@ -138,7 +145,7 @@ OIDC_CONFIG=https://<provider>/.well-known/openid-configuration go run ./cmd/use
 `ttrun.env` holds the environment for running against the team's providers
 (`ttrun -- go run ./cmd/user run`). The service starts with no active config
 generation: `GET :1081/health/ready` is green with `schemas` reported as
-failing, and `UpdateDocument`, `PushInboxMessage`, `CreateComment` and
+failing, and `UpdateDocument`, `SendMessage`, `CreateComment` and
 `UpdateComment` fail until a generation is registered and activated with a
 `schema_admin` token: the three seed schemas in `internal/se.ecms.user.*.json`
 are the ones to register. The `Comments` RPCs also need `REPOSITORY_ENDPOINT`;
@@ -237,7 +244,7 @@ the `/twirp/` mount, waits for the next major release and for
 `rpc_protocol_responses_total{protocol="twirp"}` to reach zero.
 
 **The notification stream.** The long-poll transports (`PollMessages`,
-`PollInboxMessages`, `PollEventLog`) are meant to be replaced by
+`PollEventLog`) are meant to be replaced by
 `NotificationsService.Stream`, which is served; the `Messages` RPC shapes stay
 frozen until the clients have moved to it.
 

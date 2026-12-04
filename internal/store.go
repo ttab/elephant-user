@@ -19,8 +19,6 @@ type NotifyChannel = string
 
 const (
 	NotifyChannelMessageUpdate      NotifyChannel = "message_update"
-	NotifyChannelInboxMessageUpdate NotifyChannel = "inbox_message_update"
-	NotifyChannelInboxStateUpdate   NotifyChannel = "inbox_state_update"
 	NotifyChannelEventLogUpdate     NotifyChannel = "event_log_update"
 	NotifyChannelSchemaUpdate       NotifyChannel = "schema_update"
 	NotifyChannelDeprecationUpdate  NotifyChannel = "deprecation_update"
@@ -38,8 +36,6 @@ type PGStore struct {
 	notificationRetention time.Duration
 
 	Messages      *pg.FanOut[MessageEvent]
-	InboxMessages *pg.FanOut[MessageEvent]
-	InboxStates   *pg.FanOut[InboxStateEvent]
 	EventLog      *pg.FanOut[EventLogEvent]
 	Schemas       *pg.FanOut[SchemaEvent]
 	Deprecations  *pg.FanOut[DeprecationEvent]
@@ -89,8 +85,6 @@ func NewPGStore(
 		notificationRetention: DefaultNotificationRetention,
 
 		Messages:      pg.NewFanOut[MessageEvent](NotifyChannelMessageUpdate),
-		InboxMessages: pg.NewFanOut[MessageEvent](NotifyChannelInboxMessageUpdate),
-		InboxStates:   pg.NewFanOut[InboxStateEvent](NotifyChannelInboxStateUpdate),
 		EventLog:      pg.NewFanOut[EventLogEvent](NotifyChannelEventLogUpdate),
 		Schemas:       pg.NewFanOut[SchemaEvent](NotifyChannelSchemaUpdate),
 		Deprecations:  pg.NewFanOut[DeprecationEvent](NotifyChannelDeprecationUpdate),
@@ -113,8 +107,6 @@ func (s *PGStore) NewSubscriber(
 ) *pg.Subscriber {
 	return pg.NewSubscriber(s.logger, pool, []pg.ChannelSubscription{
 		s.Messages,
-		s.InboxMessages,
-		s.InboxStates,
 		s.EventLog,
 		s.Schemas,
 		s.Deprecations,

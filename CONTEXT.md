@@ -41,8 +41,8 @@ their subject decides whose read state applies. In code, `InboxReader`.
 _Avoid_: Consumer, viewer
 
 **Group recipient**:
-A unit or an org as recipient. Pushing to one requires the `doc_admin` scope
-and membership; what the push creates is a broadcast.
+A unit or an org as recipient. Sending to one requires the `doc_admin` scope
+and membership; what the send creates is a broadcast.
 _Avoid_: Team, department
 
 **Membership**:
@@ -55,8 +55,12 @@ _Avoid_: Group lookup, directory
 
 **Inbox message**:
 A durable NewsDoc document of type `core/inbox-message` addressed to a
-recipient, kept six months, with one row however many readers it has. Its
-identity per recipient is the document's uuid.
+recipient, kept six months, with one row however many readers it has, served
+by `InboxService`. Its id names it in the RPCs and pages `ListMessages`. The
+document's uuid makes a send idempotent per recipient; its `uri` is
+`core://inbox-message/<uuid>`. The same uuid sent to two recipients is two
+messages with two ids, and a reader who is both sees two, each with its own
+read state.
 _Avoid_: Notification (that is a feed row), mail, inbox item
 
 **Broadcast**:
@@ -66,25 +70,30 @@ _Avoid_: Mass message, announcement (that is a use, not the term)
 
 **Read state**:
 One reader's `is_read` and `hidden` flags for one message, in
-`inbox_message_state`. Absent means unread and visible.
+`inbox_message_state`. Absent means unread and visible. `SetReadState` sets
+`is_read` on the one message its id names; a hidden message takes none.
 _Avoid_: Message status, flags
 
 **Hide**:
-What `DeleteInboxMessage` does: set `hidden` on the caller's read state so
-the message leaves their polls and lists while staying for every other
+What `HideMessage` does: set `hidden` on the caller's read state so the
+message leaves their lists and `GetMessage` while staying for every other
 reader. There is no un-hide and no deletion of the shared row by a reader.
 _Avoid_: Delete (in prose about what happens to the row), dismiss
 
-**Idempotent push**:
-A `PushInboxMessage` whose `(recipient, uuid)` already exists with the same
-payload is answered with the existing id and stores nothing. The same uuid
-with a different payload is a conflict, `already_exists`.
-_Avoid_: Deduplication, upsert
+**Send**:
+What `SendMessage` does: store an inbox message for a recipient, with the
+caller's `sub` as `created_by`. A send whose `(recipient, uuid)` already
+exists with the same payload is answered with the existing message and
+stores nothing, which makes a retry safe; the same uuid with a different
+payload is a conflict, `already_exists`. System messages are pushed, not
+sent.
+_Avoid_: Push (that is a system message), deduplication, upsert
 
 **System message**:
 An ephemeral typed key-value message to one subject, two weeks of retention,
-pushed with `PushMessage` and polled with `PollMessages`. Frozen: the
-elephant client BFF and chrome depend on the shapes.
+pushed with `PushMessage` and polled with `PollMessages`, the two RPCs left
+in the `Messages` service. Frozen: the elephant client BFF and chrome depend
+on the shapes.
 _Avoid_: Toast (that is what the client does with it), notification (that is a feed row)
 
 ### Settings
@@ -103,7 +112,7 @@ _Avoid_: Setting, attribute
 **Eventlog**:
 Narrower than the platform's: this service's change stream over settings
 documents and properties only, tailed with `PollEventLog`. Inbox messages do
-not enter it; the inbox table is its own log.
+not enter it.
 _Avoid_: Audit log, history
 
 ### Comments
@@ -262,7 +271,8 @@ _Avoid_: Heartbeat, ping
 **Commit-ordered id**:
 An id handed out by a `sequence_counter` row inside the writing transaction,
 so that id order equals commit order and a cursor never skips an entry. Both
-the eventlog and the inbox use one; system messages use a per-recipient
+the eventlog and the inbox use one, the inbox as a page key that nothing
+tails; system messages use a per-recipient
 counter and the feed a per-key one; comments have none, since nothing tails
 them: a reader follows comment writes through the feed.
 _Avoid_: Serial, sequence (the Postgres object, which is what this replaces)
@@ -290,6 +300,6 @@ service, never seeded by the service itself.
 _Avoid_: Schema set, schema version (that is one schema's version)
 
 **Usage**:
-Which kind of document a schema validates: `SETTINGS`, `MESSAGES` or
-`COMMENTS`. A schema validates only its own usage.
+Which kind of document a schema validates: `SETTINGS`, `INBOX` or
+`COMMENTS`. `INBOX` was called `MESSAGES` before v1.12.0. A schema validates only its own usage.
 _Avoid_: Kind (that is a thread's or an event's label), category

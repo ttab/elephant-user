@@ -4,6 +4,53 @@ All notable changes to elephant-user from v1.0.0 onwards are documented here.
 Entries are derived from the release tags; the linked pull requests hold the
 detail. Earlier history is not reconstructed.
 
+## [v1.12.0] - Unreleased
+
+**Breaking (inbox API):** the inbox moves from the `Messages` service to
+`elephant.user.v1.InboxService`, served on Connect only
+(`POST /elephant.user.v1.InboxService/<Method>`, no Twirp mount):
+`SendMessage`, `GetMessage`, `ListMessages`, `SetReadState` and
+`HideMessage` replace `PushInboxMessage`, `ListInboxMessages`,
+`UpdateInboxMessage` and `DeleteInboxMessage`. A message's handle is its
+`id`, as `SendMessage` answers it and `ListMessages` lists it:
+`GetMessage`, `SetReadState` and `HideMessage` take `id` and act on that one
+message. A document sent to two of a reader's owners, say their unit and
+themselves, is two messages with two read states; collapsing them on the
+payload uuid is the client's business. A `recipient` that is not a user,
+unit or org uri is `invalid_argument`, as for `Ingest`. A hidden message is
+`not_found` to `GetMessage` and `SetReadState`, and hiding it again changes
+nothing.
+`PollInboxMessages` is gone without a replacement RPC: clients follow the
+inbox on `NotificationsService.Stream`, whose inbox rows arrive in this same
+release. The `inbox_message_update` and `inbox_state_update` NOTIFY channels
+are gone. The inbox had no callers. See
+[Inbox messages](docs/architecture.md#inbox-messages).
+
+**Breaking (schemas):** the `messages` schema usage is renamed `inbox`
+(`SCHEMA_USAGE_INBOX`, same number), and the seed schema
+`se.ecms.user.messages` is now `se.ecms.user.inbox`. Registered generations
+keep working through migration 010. A new environment registers
+`se.ecms.user.inbox@v1.0.0` with `SCHEMA_USAGE_INBOX`; see
+[Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
+
+**Migrations:**
+
+- `schema/010_inbox_usage.sql` renames the `messages` value of
+  `schema_usage` to `inbox` in place, so every registered generation keeps
+  working. Run it before the deploy; no service window. Until the deploy the
+  old build cannot validate inbox sends, which have no callers. A rollback
+  renames it back. See [Migrations](docs/ops.md#migrations).
+
+Changes:
+
+- The seed inbox schema, `se.ecms.user.inbox`, requires the payload `uri` to
+  be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
+  convention with the message uuid as the one id segment, instead of
+  `message://inbox/...`.
+- Dependency upgrades: elephant-api to v0.34.0,
+  eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
+  libraries.
+
 ## [v1.11.0] - 2026-12-01
 
 **Breaking (Comments):** `WaitForComments` is removed from the `Comments`

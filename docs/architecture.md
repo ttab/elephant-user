@@ -41,7 +41,7 @@ main.go
                   set: Connect client to elephant-repository, 5 s timeout,
                        instrumented as client "repository", 30 s answer cache
                   empty: NoDocumentPermissions, which grants nothing
-  store       = internal.NewPGStore(pools.Main)   FanOuts for the seven NOTIFY channels
+  store       = internal.NewPGStore(pools.Main)   FanOuts for the five NOTIFY channels
   validator   = internal.NewValidator(store)        loads active schemas, or fails startup
                 └─ go reloadLoop                    NOTIFY-driven, 5 min recheck
   subscriber  = store.NewSubscriber(pools.PubSub) one LISTEN connection, feeds the FanOuts
@@ -186,11 +186,14 @@ delivered. Two mechanisms, same principle:
   id order too.
 - **Inbox message ids** come from the same counter table, row `inbox`
   (`schema/005_inbox_broadcast.sql`): one commit-ordered id space across every
-  recipient, which is what lets a reader tail their sub, org and units with a
-  single `after_id`. Per-recipient sequences cannot compose into one cursor.
-  The push takes the counter first and locks nothing else, so the
-  tail-of-transaction rule below does not apply to it; see
-  [Inbox messages](#inbox-messages).
+  recipient. Nothing tails them any more; an id names its message in the
+  `InboxService` RPCs and is the page key of `ListMessages`, and commit
+  order is what keeps the paging honest: a
+  message committed after a client has read a page always has a higher id
+  than anything on it, so it shows on top of the next list from the newest
+  and never inside a range already paged through. The send takes the counter
+  first and locks nothing else, so the tail-of-transaction rule below does
+  not apply to it; see [Inbox messages](#inbox-messages).
 - **Comments have no sequence id.** Threads and comments are keyed by
   client-made uuids, ordered inside a thread by `(created, uuid)` and listed
   by `updated`. Timestamps are safe for that because nothing tails comments
@@ -257,43 +260,63 @@ is never fanned out to its members; it is matched against each reader's
 claims at read time, exactly as shared settings documents are
 ([ADR-0001](adr/0001-inbox-shared-row-with-per-reader-state.md)).
 
-`PushInboxMessage` requires the `user` scope and a payload that validates
-against the `messages` validator; a unit or org recipient additionally
-requires `doc_admin` and membership of the target, the shared-write rule
-`UpdateDocument` applies to a document owned by a unit or org. `created_by`
-is the token's `sub`. The payload document's `uuid` identifies the message
-per recipient: `(recipient, uuid)` is unique, a push whose pair exists with
-the same payload answers with the existing id and stores nothing, and one
-whose stored payload differs is `already_exists`. That is what makes a
-retry after a lost response safe. The push first looks the uuid up outside
-any transaction, which answers the common retry without touching the counter.
-Then one transaction: take the next id from `sequence_counter('inbox')`, look
-the uuid up again under the counter lock, insert, `pg_notify('inbox_message_update',
-{id, recipient})`, and answer with the id; if the second lookup finds the
+The inbox is served by `elephant.user.v1.InboxService`, Connect only
+(`internal/inbox_service.go`, `internal/inbox_store.go`). A message's handle
+is its `id`, the one a send answers and a list carries: `GetMessage`,
+`SetReadState` and `HideMessage` take an `id` and act on that one message,
+and a missing or negative one is `invalid_argument` naming `id`. The payload
+document's uuid has two jobs only, the idempotency key of a send and the
+document the message is about. There is no poll: a client lists on
+start and, once the feed carries inbox rows, follows the inbox on
+`NotificationsService.Stream`.
+
+`SendMessage(recipient, payload)` requires the `user` scope and a payload
+that validates against the `inbox` validator; a unit or org recipient
+additionally requires `doc_admin` and membership of the target, the
+shared-write rule `UpdateDocument` applies to a document owned by a unit or
+org. A recipient that is not a user, unit or org uri, which no reader's
+claims could ever name, is `invalid_argument` naming `recipient`.
+`created_by` is the token's `sub`. The payload document's `uuid`
+identifies the message per recipient: `(recipient, uuid)` is unique, a send
+whose pair exists with the same payload answers with the existing message and
+stores nothing, and one whose stored payload differs is `already_exists`.
+That is what makes a retry after a lost response safe. The send first looks
+the uuid up outside any transaction, which answers the common retry without
+touching the counter. Then one transaction: take the next id from
+`sequence_counter('inbox')`, look the uuid up again under the counter lock,
+insert, and answer with the uuid and the id; if the second lookup finds the
 message after all, the transaction rolls back so the reserved id is handed
-back. The counter is the first and only lock the push takes, so pushes
-serialise on it and the uuid check cannot race another push of the same
-document; because the push locks no data row, it cannot deadlock against the
+back. The counter is the first and only lock the send takes, so sends
+serialise on it and the uuid check cannot race another send of the same
+document; because the send locks no data row, it cannot deadlock against the
 eventlog writers either.
 
 Reads span the caller's owner set, `sub` + `org` + `units`, the same
-`getAllOwners` list `PollEventLog` uses: `PollInboxMessages(after_id, size)`
-and `ListInboxMessages(before_id, size)` select `recipient = ANY(owners)`,
-left-join the caller's state row, drop what the caller has hidden and report
-`is_read` from the state row (false when absent). `size` defaults to 10 and
-is clamped to 100. Each message names the recipient it was addressed to, so
-a client can show "to your unit". `updated` is message-level and equals
-`created`, since messages are never changed after creation.
+`getAllOwners` list `PollEventLog` uses. `ListMessages(before_id, size)`
+selects `recipient = ANY(owners)`, newest first, left-joins the caller's
+state row, drops what the caller has hidden and reports `is_read` from the
+state row (false when absent). `before_id` 0 lists from the newest; the
+`id` of the last message on a page is the `before_id` of the next. `size`
+defaults to 10 and is clamped to 100. `GetMessage(id)` answers the same row
+shape for one message, or `not_found` when the message is not addressed to
+one of the caller's owners or the caller hid it. Each message names the recipient it was
+addressed to, so a client can show "to your unit".
 
-`UpdateInboxMessage(id, is_read)` upserts the caller's state row and
-`DeleteInboxMessage(id)` sets `hidden` on it: a delete hides the message for
-the caller and leaves it for every other reader. Both first check that the
-message is addressed to one of the caller's owners and answer `not_found`
-otherwise, so an id in somebody else's inbox is indistinguishable from a
-missing one. Both emit `pg_notify('inbox_state_update', {id, recipient,
-subject, created_by})`, which nothing in this service consumes yet; a tab
-that wants another tab's read state re-lists on focus. The six-month cleaner
-deletes the message row and the state rows cascade.
+`SetReadState(id, is_read)` upserts the caller's state row on the message,
+and `HideMessage(id)` sets `hidden` on it: a hide is for the caller and
+leaves the message for every other reader. Setting the state a message
+already has writes nothing, and unread is what a message without a state row
+already is, so that creates none. A hidden message is gone for the caller:
+`SetReadState` answers `not_found` for it as `GetMessage` does, while hiding
+it again changes nothing and answers ok. All three answer `not_found` for a
+message not addressed to one of the caller's owners, so an id in somebody
+else's inbox is indistinguishable from a missing one. The six-month cleaner
+deletes the message rows and the state rows cascade.
+
+A document sent to two of a caller's owners, say their unit and themselves,
+is two messages with two ids, each with the caller's own read state: a list
+shows both, and marking one read leaves the other unread. Showing them as
+one is the client's business, which it can do on the payload uuid.
 
 ### System messages
 
@@ -692,14 +715,12 @@ elephantine's `docs/joblock-restart-semantics.md`.
 
 ## Real-time plumbing
 
-Seven Postgres NOTIFY channels, one `pg.FanOut` each on `PGStore`, one LISTEN
+Five Postgres NOTIFY channels, one `pg.FanOut` each on `PGStore`, one LISTEN
 connection per replica (`pg.Subscriber` on the direct pool):
 
 | Channel | Published by | Woken consumers |
 |---|---|---|
 | `message_update` | `InsertMessage` | `PollMessages` handlers for that recipient |
-| `inbox_message_update` | `InsertInboxMessage` | `PollInboxMessages` handlers whose owner set contains the recipient |
-| `inbox_state_update` | `SetInboxMessageRead`, `HideInboxMessage` | nobody yet |
 | `event_log_update` | every eventlog writer | `PollEventLog` handlers whose owner set contains the row's owner |
 | `schema_update` | generation activation | validator reload loop, `GetActiveConfigGeneration` long-polls |
 | `deprecation_update` | `UpdateDeprecation` | validator reload loop |
@@ -735,10 +756,13 @@ and managed at runtime through the `Configuration` service. Tables
 | `config_generation_schema` | which `(name, version)` each generation includes, one version per name |
 | `deprecation` | `label → enforced` |
 
-Each schema declares a **usage**, `settings`, `messages` or `comments`, and
+Each schema declares a **usage**, `settings`, `inbox` or `comments`, and
 the validator builds one `revisor.Validator` per usage from the active
 generation. A settings type therefore cannot validate as an inbox message or
-vice versa; before v1.3.0 one shared validator accepted either. The
+vice versa; before v1.3.0 one shared validator accepted either. The `inbox`
+usage, called `messages` before v1.12.0, holds `se.ecms.user.inbox`, the
+`core/inbox-message` document whose `uri` is `core://inbox-message/<uuid>`,
+the message's own uuid. The
 `comments` usage holds `se.ecms.user.comments`, the body of a comment
 (`core/comment`); its html policies are its own, since a policy is only
 visible to the validator of the usage that declares it.
@@ -772,7 +796,7 @@ client sends a deprecated construct any more, which is when enforcing it is
 safe.
 
 The three embedded constraint sets, `internal/se.ecms.user.settings.json`,
-`internal/se.ecms.user.messages.json` and
+`internal/se.ecms.user.inbox.json` and
 `internal/se.ecms.user.comments.json`, are seed fixtures: tests register them
 as generation 1, and a new environment registers them through the API. The
 service never seeds itself.
@@ -787,11 +811,14 @@ is served on two paths from the same handler:
   gRPC over HTTP/2 on the same path. Adapters in
   `elephant-api/user/userconnect`.
 
-`NotificationsService`, defined in `github.com/ttab/elephant-api/elephant/user/v1`,
-is Connect only: `POST /elephant.user.v1.NotificationsService/<Method>`, with
-no Twirp mount (`internal/notifications_service.go`, and
-`internal/notifications_stream.go` for the server stream `Stream`; see
-[The notification stream](#the-notification-stream)).
+The two services defined in `github.com/ttab/elephant-api/elephant/user/v1`
+are Connect only, with no Twirp mount:
+`POST /elephant.user.v1.NotificationsService/<Method>`
+(`internal/notifications_service.go`, and `internal/notifications_stream.go`
+for the server stream `Stream`; see
+[The notification stream](#the-notification-stream)) and
+`POST /elephant.user.v1.InboxService/<Method>` (`internal/inbox_service.go`;
+see [Inbox messages](#inbox-messages)).
 
 Every request carries a bearer JWT; authentication is HTTP middleware in front of every handler, and a
 missing or invalid token is `unauthenticated` (401). Each handler then checks
@@ -802,12 +829,13 @@ its scope explicitly — an identified caller without the scope gets
 | Service | RPCs | Scope |
 |---|---|---|
 | `Settings` | `GetDocument`, `ListDocuments`, `UpdateDocument`, `DeleteDocument`, `GetProperties`, `SetProperties`, `DeleteProperties`, `PollEventLog` | `user`; writing a document owned by an org or unit also needs `doc_admin` and membership |
-| `Messages` | `PushMessage`, `PollMessages`, `PushInboxMessage`, `PollInboxMessages`, `ListInboxMessages`, `UpdateInboxMessage`, `DeleteInboxMessage` | `user`; `PushInboxMessage` to a unit or org also `doc_admin` + membership |
+| `Messages` | `PushMessage`, `PollMessages` | `user` |
 | `Comments` | `CreateComment`, `UpdateComment`, `DeleteComment`, `GetThread`, `ListThreads`, `ResolveThread`, `ReopenThread`, `ListMentions` | `user` and a document permission (below); `doc_admin` to delete others' comments |
 | `Configuration` | `RegisterConfigGeneration`, `ActivateConfigGeneration`, `UpdateDeprecation` | `schema_admin` |
 | `Configuration` | `GetActiveConfigGeneration`, `ListConfigGenerations`, `GetSchema`, `GetDeprecations` | `schema_admin` or `schema_read` |
 | `NotificationsService` | `Subscribe`, `Unsubscribe`, `ListSubscriptions`, `ListNotifications`, `Stream` | `user`; another user's subscriptions need more (below) |
 | `NotificationsService` | `Ingest` | `user_notify`, and no other scope will do |
+| `InboxService` | `SendMessage`, `GetMessage`, `ListMessages`, `SetReadState`, `HideMessage` | `user`; `SendMessage` to a unit or org also `doc_admin` + membership |
 
 Identity comes from the token only: `sub` is the user, `org` a single
 organisation URI, `units` a list of unit URIs, all in the `core://user/…`,
@@ -937,7 +965,7 @@ differences are pinned by the goldens in `testdata/TestDualStackBodies/`:
   `deadline_exceeded` 408 and 504, `failed_precondition` 412 and 400.
 - Deadlines: a Connect client's `Connect-Timeout-Ms` becomes the handler's
   context deadline. The long polls (`PollEventLog`, `PollMessages`,
-  `PollInboxMessages`, `GetActiveConfigGeneration`) answer
+  `GetActiveConfigGeneration`) answer
   `deadline_exceeded` when it runs out and `canceled` when the caller goes
   away (`waitEndedError`). Twirp has no timeout header. A
   `Connect-Timeout-Ms` on `Stream` ends it with `deadline_exceeded`, so a

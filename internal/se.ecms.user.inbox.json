@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "se.ecms.user.messages",
+  "name": "se.ecms.user.inbox",
   "documents": [
     {
       "name": "Inbox message",
@@ -9,7 +9,7 @@
       "attributes": {
         "title": {},
         "uri": {
-          "glob": ["message://inbox/**"]
+          "glob": ["core://inbox-message/*"]
         }
       },
       "content": [
