@@ -166,13 +166,16 @@ sender ── InboxService.SendMessage(recipient, payload) ──► replica
                                               │ validate against the inbox schema
                                               │ SELECT id FROM inbox_message WHERE (recipient, uuid)   ← retry? answer that id
                                               │ BEGIN
-                                              │   UPDATE sequence_counter ... WHERE name = 'inbox' RETURNING  ← the only lock
+                                              │   UPDATE sequence_counter ... WHERE name = 'inbox' RETURNING  ← first lock
                                               │   SELECT ... WHERE (recipient, uuid)                  ← lost a race? answer that id
                                               │   INSERT inbox_message (id, uuid, recipient, payload)
+                                              │   upsert notification_sequence(recipient)              ← last lock
+                                              │   INSERT notification (received, meta id); pg_notify('notification_update')
                                               │ COMMIT
                                               ▼
                                    readers list with ListMessages, newest first,
-                                   across their sub, org and units
+                                   across their sub, org and units, and follow
+                                   the received rows on Stream
 ```
 
 Every send serialises on the one counter row, which is what makes the
@@ -181,8 +184,10 @@ recipients. A retried send after a lost response is answered with the
 existing message; the same uuid with a different payload is refused. A
 `SetReadState` or `HideMessage` by one member writes that member's
 `inbox_message_state` row on the one message the id names, and only when the
-state changes. Nothing wakes a reader: there is no inbox poll and no inbox NOTIFY
-channel.
+state changes; then, in the same transaction, it takes the member's own
+sequence row and writes a `read`, `unread` or `hidden` feed row under it,
+carrying the message id. Readers are woken only through the feed: there is
+no inbox poll and no inbox NOTIFY channel of its own.
 
 ### 3. Schema activation
 
@@ -403,11 +408,18 @@ a feed build was already running.
 `schema/010_inbox_usage.sql` (v1.12.0) renames the `messages` value of
 `schema_usage` to `inbox`, in place: every registered schema with that usage
 keeps it under the new name, so every generation, the active one included,
-keeps working and nothing has to be registered again. Run it before the
-deploy; no service window. Between the migration and the deploy the old build
-cannot validate an inbox send, since it asks for usage `messages`, which no
-longer exists; the inbox has no callers, so nothing notices. A rollback
-renames the value back.
+keeps working and nothing has to be registered again. Run it right before the
+deploy; no service window, but the old build misbehaves until the new one is
+up, since it still asks for usage `messages`: `RegisterConfigGeneration`
+refuses any generation that carries the inbox schema, which is every
+generation (a re-registration of the stored schema is `invalid_argument`, a
+new version `internal`), the config reads report the inbox schema's usage
+as unspecified, and at its next schema reload, a NOTIFY or the five-minute
+recheck, an old pod loses its inbox validator and answers inbox sends with
+`internal` until it is replaced. Settings and comments validation are
+unaffected. Register nothing between the migration and the rollout. A
+rollback renames the value back, with the same effects mirrored on the new
+build.
 
 A local development database written by a pre-release build of the feed may
 hold mention refs with the user uri in `uuid`, which the service refuses to
@@ -793,9 +805,6 @@ unauthenticated and internal only.
 - **A retried `PushMessage` duplicates.** System messages carry no identity
   a retry could be matched on; the RPC is frozen and goes away with the
   notification stream. `SendMessage` is idempotent on the payload uuid.
-- **Another tab does not see an inbox change until it re-lists.** Inbox
-  sends and read-state changes write no feed rows yet, and the inbox has no
-  poll of its own.
 - **A row written as a stream starts can wait for the next one.** The
   stream's fan-out listener registers on its own goroutine while the replay
   reads the cursors. A row committed after the replay has read its key but
@@ -812,9 +821,9 @@ unauthenticated and internal only.
   subscriber.** Any ref makes an event miss document-only
   subscriptions, so a producer picks one audience per event; see
   [ADR-0004](adr/0004-subscriptions-narrow-on-the-document.md).
-- **Unit and org keys are nearly empty.** Settings, inbox and system messages
-  write no feed rows yet; the only unit or org rows come from an `Ingest`
-  that names the key.
+- **Unit and org keys carry only inbox sends and `Ingest`.** Settings and
+  system messages write no feed rows yet; the only unit or org rows come from
+  an inbox send to the unit or org, or an `Ingest` that names the key.
 - **No acks.** A push that never reached the client is not resent on that
   stream; the client lists on start, and that is the recovery.
 - **No readiness entry for the repository.** An unset or unreachable

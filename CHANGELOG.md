@@ -12,18 +12,18 @@ detail. Earlier history is not reconstructed.
 `SendMessage`, `GetMessage`, `ListMessages`, `SetReadState` and
 `HideMessage` replace `PushInboxMessage`, `ListInboxMessages`,
 `UpdateInboxMessage` and `DeleteInboxMessage`. A message's handle is its
-`id`, as `SendMessage` answers it and `ListMessages` lists it:
-`GetMessage`, `SetReadState` and `HideMessage` take `id` and act on that one
-message. A document sent to two of a reader's owners, say their unit and
-themselves, is two messages with two read states; collapsing them on the
-payload uuid is the client's business. A `recipient` that is not a user,
-unit or org uri is `invalid_argument`, as for `Ingest`. A hidden message is
-`not_found` to `GetMessage` and `SetReadState`, and hiding it again changes
-nothing.
-`PollInboxMessages` is gone without a replacement RPC: clients follow the
-inbox on `NotificationsService.Stream`, whose inbox rows arrive in this same
-release. The `inbox_message_update` and `inbox_state_update` NOTIFY channels
-are gone. The inbox had no callers. See
+`id`, as `SendMessage` answers it, `ListMessages` lists it and a feed row's
+meta carries it: `GetMessage`, `SetReadState` and `HideMessage` take `id`
+and act on that one message. A document sent to two of a reader's owners,
+say their unit and themselves, is two messages with two read states;
+collapsing them on the payload uuid is the client's business. A `recipient`
+that is not a user, unit or org uri is `invalid_argument`, as for `Ingest`.
+A hidden message is `not_found` to `GetMessage` and `SetReadState`, and
+hiding it again changes nothing. `PollInboxMessages` is gone without a
+replacement RPC: clients follow the inbox on `NotificationsService.Stream`,
+where a send, a read-state change and a hide each write a feed row (below).
+The `inbox_message_update` and `inbox_state_update` NOTIFY channels are
+gone. The inbox had no callers. See
 [Inbox messages](docs/architecture.md#inbox-messages).
 
 **Breaking (schemas):** the `messages` schema usage is renamed `inbox`
@@ -37,12 +37,21 @@ keep working through migration 010. A new environment registers
 
 - `schema/010_inbox_usage.sql` renames the `messages` value of
   `schema_usage` to `inbox` in place, so every registered generation keeps
-  working. Run it before the deploy; no service window. Until the deploy the
-  old build cannot validate inbox sends, which have no callers. A rollback
-  renames it back. See [Migrations](docs/ops.md#migrations).
+  working. Run it right before the deploy; no service window, but until the
+  new build is up the old one cannot register a config generation that
+  carries the inbox schema, which is every generation, and loses its inbox
+  validator at its next schema reload. Settings and comments are unaffected.
+  Register nothing in between. A rollback renames it back. See
+  [Migrations](docs/ops.md#migrations).
 
 Changes:
 
+- Inbox writes produce feed rows, family `inbox`, about the message uuid
+  with the message id in `meta.id`: `se.ecms.user.inbox.received` under the
+  recipient's key (a user, unit or org), and `se.ecms.user.inbox.read`,
+  `.unread` and `.hidden` under the caller's own subject. A write that
+  changes nothing, a retried send included, writes no row. See
+  [Inbox messages](docs/architecture.md#inbox-messages).
 - The seed inbox schema, `se.ecms.user.inbox`, requires the payload `uri` to
   be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
   convention with the message uuid as the one id segment, instead of

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -292,7 +293,9 @@ func TestConcurrentPropertyWrites(t *testing.T) {
 // of them lists at any moment is every id from the newest down, with no
 // hole a slower send could commit into later; and concurrent sends of the
 // same document to the same recipient store it once and all answer with
-// that one id.
+// that one id. Every stored send also writes one received feed row under
+// its recipient's key, taking the key's sequence row after the counter;
+// the retries that store nothing write nothing.
 func TestConcurrentInboxPushes(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
@@ -490,6 +493,203 @@ func TestConcurrentInboxPushes(t *testing.T) {
 	}
 
 	test.Equalf(t, 1, stored, "the document is stored once")
+
+	// One received row per stored message under its recipient's key,
+	// with dense ids: the concurrent same-document sends add one.
+	for i, recipient := range recipients {
+		want := pushes / len(recipients)
+		if i == 0 {
+			want++
+		}
+
+		expectDenseKinds(t, eu, recipient, want,
+			internal.InboxEventKindReceived)
+	}
+}
+
+// expectDenseKinds checks that key has n feed rows, with dense ids from 1,
+// all of one of the given kinds.
+func expectDenseKinds(
+	t *testing.T, eu TestElephantUser, key string, n int, kinds ...string,
+) {
+	t.Helper()
+
+	rows, err := eu.Store.ListNotificationsAfterID(
+		t.Context(), key, 0, time.Time{}, int64(n)+10)
+	test.Mustf(t, err, "list rows under %s", key)
+
+	test.Equalf(t, n, len(rows), "rows under %s", key)
+
+	for i, r := range rows {
+		if r.ID != int64(i+1) {
+			t.Fatalf("%s: id %d at index %d, ids are not dense",
+				key, r.ID, i)
+		}
+
+		if !slices.Contains(kinds, r.Kind) {
+			t.Fatalf("%s: row %d has kind %s, want one of %v",
+				key, r.ID, r.Kind, kinds)
+		}
+	}
+}
+
+// TestConcurrentInboxAndCommentFeedWrites verifies that inbox writes and
+// comment writes addressing the same feed keys cannot deadlock. An inbox
+// send takes the inbox counter first and its recipient's sequence row
+// last, a read-state change its state row first and the reader's
+// sequence row last, and a comment post its comment, thread and
+// subscription rows first and its sequence rows last, in sorted key order.
+// No comment write takes the counter and no inbox write a comment row, so
+// a cycle would have to run through the sequence rows, which every writer
+// takes last and sorted. Postgres breaks a deadlock by failing one of the
+// writers, which shows up here as a writer error.
+func TestConcurrentInboxAndCommentFeedWrites(t *testing.T) {
+	eu := startElephantUser(t)
+	ctx := t.Context()
+
+	const (
+		desk   = "core://unit/desk"
+		reader = "core://user/reader"
+
+		writers         = 4
+		writesPerWriter = 20
+		toggles         = 20
+	)
+
+	docUUID := uuid.New()
+
+	// Comment events on the document reach the unit and the reader. A
+	// unit cannot subscribe through the API, but the store takes any
+	// subject, which gives comment posts a key the inbox sends share.
+	for _, subject := range []string{desk, reader} {
+		_, err := eu.Store.Subscribe(ctx, subject, []internal.SubscriptionItem{
+			{DocumentUUID: docUUID, Permanent: true},
+		})
+		test.Mustf(t, err, "subscribe %s", subject)
+	}
+
+	payload := func(docType string, docUUID uuid.UUID) []byte {
+		data, err := json.Marshal(&newsdoc.Document{
+			Uuid:  docUUID.String(),
+			Type:  docType,
+			Title: "Concurrent",
+		})
+		test.Mustf(t, err, "marshal payload")
+
+		return data
+	}
+
+	// A message for the reader to toggle the read state of.
+	toggled := uuid.New()
+
+	toggledID, err := eu.Store.SendInboxMessage(ctx, internal.InboxMessage{
+		UUID:      toggled,
+		Recipient: reader,
+		Created:   time.Now(),
+		CreatedBy: "core://application/test",
+		Payload:   payload("core/inbox-message", toggled),
+	})
+	test.Mustf(t, err, "send the message to toggle")
+
+	var (
+		start = make(chan struct{})
+		wg    sync.WaitGroup
+	)
+
+	for w := range writers {
+		author := fmt.Sprintf("core://user/writer-%d", w)
+
+		// Inbox sends alternate between the unit and the reader.
+		wg.Go(func() {
+			<-start
+
+			for i := range writesPerWriter {
+				recipient := desk
+				if i%2 == 1 {
+					recipient = reader
+				}
+
+				msgUUID := uuid.New()
+
+				_, err := eu.Store.SendInboxMessage(ctx, internal.InboxMessage{
+					UUID:      msgUUID,
+					Recipient: recipient,
+					Created:   time.Now(),
+					CreatedBy: author,
+					Payload:   payload("core/inbox-message", msgUUID),
+				})
+				if err != nil {
+					t.Errorf("sender %d send %d: %v", w, i, err)
+
+					return
+				}
+			}
+		})
+
+		// Each post starts a thread of its own, so the only keys it
+		// addresses are the unit and the reader.
+		wg.Go(func() {
+			<-start
+
+			for i := range writesPerWriter {
+				_, _, err := eu.Store.CreateComment(ctx, internal.Comment{
+					UUID:       uuid.New(),
+					ThreadUUID: uuid.New(),
+					Author:     author,
+					Payload:    payload("core/comment", uuid.New()),
+				}, docUUID, "")
+				if err != nil {
+					t.Errorf("poster %d post %d: %v", w, i, err)
+
+					return
+				}
+			}
+		})
+	}
+
+	wg.Go(func() {
+		<-start
+
+		r := internal.InboxReader{Owners: []string{reader}, Subject: reader}
+
+		for i := range toggles {
+			_, err := eu.Store.SetInboxReadState(ctx, r, toggledID,
+				i%2 == 0, time.Now())
+			if err != nil {
+				t.Errorf("toggle %d: %v", i, err)
+
+				return
+			}
+		}
+	})
+
+	close(start)
+	wg.Wait()
+
+	if t.Failed() {
+		return
+	}
+
+	const sendsPerKey = writers * writesPerWriter / 2
+
+	posts := writers * writesPerWriter
+
+	expectDenseKinds(t, eu, desk, sendsPerKey+posts,
+		internal.InboxEventKindReceived,
+		internal.CommentEventKindCreated)
+
+	// The reader also has the toggled message and every toggle.
+	expectDenseKinds(t, eu, reader, 1+sendsPerKey+posts+toggles,
+		internal.InboxEventKindReceived,
+		internal.CommentEventKindCreated,
+		internal.InboxEventKindRead,
+		internal.InboxEventKindUnread)
+
+	counted := testutil.ToFloat64(eu.Metrics.NotificationsWritten.WithLabelValues(
+		string(internal.NotificationFamilyInbox)))
+
+	test.Equalf(t, float64(1+2*sendsPerKey+toggles), counted,
+		"inbox rows counted as written")
 }
 
 // TestConcurrentCommentThreadCreate verifies that clients racing to create
