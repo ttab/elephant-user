@@ -52,6 +52,10 @@ Changes:
   `.unread` and `.hidden` under the caller's own subject. A write that
   changes nothing, a retried send included, writes no row. See
   [Inbox messages](docs/architecture.md#inbox-messages).
+- `ListNotifications` pages exactly with the new `before_key` and `before_id`
+  fields, passed with `before` from the last row of the previous page; a page
+  could previously skip rows sharing a timestamp. `before` alone keeps its
+  meaning. Each key's rows are now read from the per-key index.
 - The seed inbox schema, `se.ecms.user.inbox`, requires the payload `uri` to
   be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
   convention with the message uuid as the one id segment, instead of
