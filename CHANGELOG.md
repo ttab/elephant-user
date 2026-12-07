@@ -4,7 +4,7 @@ All notable changes to elephant-user from v1.0.0 onwards are documented here.
 Entries are derived from the release tags; the linked pull requests hold the
 detail. Earlier history is not reconstructed.
 
-## [v1.12.0] - Unreleased
+## [v1.12.0] - 2026-12-07
 
 **Breaking (inbox API):** the inbox moves from the `Messages` service to
 `elephant.user.v1.InboxService`, served on Connect only
