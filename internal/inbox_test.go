@@ -18,6 +18,7 @@ import (
 	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephant-user/internal"
 	"github.com/ttab/elephantine"
+	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/elephantine/test"
 )
 
@@ -375,14 +376,32 @@ func TestInboxBroadcast(t *testing.T) {
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 	}
 
-	// Handles are ids; a missing or negative one is refused by name.
+	// Handles are ids; a zero id is a missing argument and a negative
+	// one an invalid argument, both refused by name.
+	expectRequiredID := func(err error) {
+		t.Helper()
+
+		test.IsRPCError(t, err, connect.CodeInvalidArgument)
+		test.Equalf(t, "id", rpc.Meta(err)["argument"],
+			"the error names the argument")
+	}
+
 	_, err = get(memberB, 0)
+	expectRequiredID(err)
+
+	_, err = get(memberB, -1)
 	expectInvalidArgument(t, err, "id")
+
+	err = setRead(memberB, 0, true)
+	expectRequiredID(err)
 
 	err = setRead(memberB, -1, true)
 	expectInvalidArgument(t, err, "id")
 
 	err = hide(memberB, 0)
+	expectRequiredID(err)
+
+	err = hide(memberB, -1)
 	expectInvalidArgument(t, err, "id")
 
 	// One uuid sent to two of B's owners is two messages, each with its
@@ -408,7 +427,7 @@ func TestInboxBroadcast(t *testing.T) {
 	}
 
 	err = setRead(memberB, toUser.Id, true)
-	test.Mustf(t, err, "mark B's own copy read")
+	test.Mustf(t, err, "mark B's own message read")
 
 	readState := func(ctx context.Context, id int64) bool {
 		t.Helper()
@@ -419,28 +438,28 @@ func TestInboxBroadcast(t *testing.T) {
 		return got.IsRead
 	}
 
-	test.Equalf(t, true, readState(memberB, toUser.Id), "B's own copy is read")
+	test.Equalf(t, true, readState(memberB, toUser.Id), "B's own message is read")
 	test.Equalf(t, false, readState(memberB, toUnit.Id),
-		"the unit copy keeps its own state for B")
+		"the unit message keeps its own state for B")
 
 	err = setRead(memberB, toUnit.Id, true)
-	test.Mustf(t, err, "mark the unit copy read as B")
+	test.Mustf(t, err, "mark the unit message read as B")
 
-	test.Equalf(t, true, readState(memberB, toUnit.Id), "B's unit copy is read")
+	test.Equalf(t, true, readState(memberB, toUnit.Id), "B's unit message is read")
 	test.Equalf(t, false, readState(memberA, toUnit.Id),
-		"A's state for the unit copy is untouched")
+		"A's state for the unit message is untouched")
 
 	err = hide(memberB, toUser.Id)
-	test.Mustf(t, err, "hide B's own copy")
+	test.Mustf(t, err, "hide B's own message")
 
 	expectIDs([]int64{toUnit.Id, 3, 1}, ids(list(memberB)),
-		"hiding one copy leaves the other")
+		"hiding one message leaves the other")
 
 	err = hide(memberB, toUnit.Id)
-	test.Mustf(t, err, "hide the unit copy as B")
+	test.Mustf(t, err, "hide the unit message as B")
 
-	expectIDs([]int64{3, 1}, ids(list(memberB)), "both copies are hidden for B")
-	expectIDs([]int64{toUnit.Id, 2, 1}, ids(list(memberA)), "A still sees the unit copy")
+	expectIDs([]int64{3, 1}, ids(list(memberB)), "both messages are hidden for B")
+	expectIDs([]int64{toUnit.Id, 2, 1}, ids(list(memberA)), "A still sees the unit message")
 
 	// The list pages by id; the size is clamped rather than refused.
 	expectIDs([]int64{toUnit.Id}, ids(listPage(memberA, 0, 1)), "size limits the list")

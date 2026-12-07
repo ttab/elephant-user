@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -69,14 +68,6 @@ func inboxReader(auth *elephantine.AuthInfo) InboxReader {
 	}
 }
 
-// isGroupRecipient reports whether an inbox recipient is a unit or an org
-// rather than a user. Anything that is not a unit or an org follows the
-// user model, service subjects included.
-func isGroupRecipient(recipient string) bool {
-	return strings.HasPrefix(recipient, unitURIPrefix) ||
-		strings.HasPrefix(recipient, orgURIPrefix)
-}
-
 // SendMessage implements [userv1connect.InboxServiceHandler].
 func (s *InboxService) SendMessage(
 	ctx context.Context, req *connect.Request[userv1.SendMessageRequest],
@@ -100,7 +91,8 @@ func (s *InboxService) SendMessage(
 	}
 
 	// A unit or org recipient follows the shared-write rule for settings
-	// documents: the doc_admin scope and membership of the target.
+	// documents: the doc_admin scope and membership of the target. The
+	// recipient is a feed key by now, so anything else is a user.
 	if isGroupRecipient(recipient) {
 		if !auth.Claims.HasScope(ScopeDocAdmin) {
 			return nil, rpc.PermissionDeniedf(
@@ -173,8 +165,8 @@ func (s *InboxService) GetMessage(
 		return nil, err
 	}
 
-	if req.Msg.Id <= 0 {
-		return nil, rpc.InvalidArgument("id", "must be positive")
+	if err := requireInboxMessageID(req.Msg.Id); err != nil {
+		return nil, err
 	}
 
 	msg, err := s.store.GetInboxMessage(ctx, inboxReader(auth), req.Msg.Id)
@@ -242,8 +234,8 @@ func (s *InboxService) SetReadState(
 		return nil, err
 	}
 
-	if req.Msg.Id <= 0 {
-		return nil, rpc.InvalidArgument("id", "must be positive")
+	if err := requireInboxMessageID(req.Msg.Id); err != nil {
+		return nil, err
 	}
 
 	_, err = s.store.SetInboxReadState(
@@ -269,8 +261,8 @@ func (s *InboxService) HideMessage(
 		return nil, err
 	}
 
-	if req.Msg.Id <= 0 {
-		return nil, rpc.InvalidArgument("id", "must be positive")
+	if err := requireInboxMessageID(req.Msg.Id); err != nil {
+		return nil, err
 	}
 
 	_, err = s.store.HideInboxMessage(
@@ -285,6 +277,19 @@ func (s *InboxService) HideMessage(
 	}
 
 	return connect.NewResponse(&userv1.HideMessageResponse{}), nil
+}
+
+// requireInboxMessageID checks the id of a GetMessage, SetReadState or
+// HideMessage request.
+func requireInboxMessageID(id int64) error {
+	switch {
+	case id == 0:
+		return rpc.RequiredArgument("id")
+	case id < 0:
+		return rpc.InvalidArgument("id", "cannot be negative")
+	}
+
+	return nil
 }
 
 // inboxMessageToRPC maps a stored inbox message to its RPC shape, with

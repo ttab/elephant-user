@@ -764,8 +764,8 @@ func (q *Queries) GetInboxMessageForRecipient(ctx context.Context, arg GetInboxM
 	return i, err
 }
 
-const getInboxMessageHiddenForReader = `-- name: GetInboxMessageHiddenForReader :one
-SELECT COALESCE(s.hidden, false)::bool AS hidden
+const getInboxMessageUUIDAndHiddenForReader = `-- name: GetInboxMessageUUIDAndHiddenForReader :one
+SELECT m.uuid, COALESCE(s.hidden, false)::bool AS hidden
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = $1
@@ -773,17 +773,22 @@ WHERE m.id = $2
       AND m.recipient = ANY($3::text[])
 `
 
-type GetInboxMessageHiddenForReaderParams struct {
+type GetInboxMessageUUIDAndHiddenForReaderParams struct {
 	Subject string
 	ID      int64
 	Owners  []string
 }
 
-func (q *Queries) GetInboxMessageHiddenForReader(ctx context.Context, arg GetInboxMessageHiddenForReaderParams) (bool, error) {
-	row := q.db.QueryRow(ctx, getInboxMessageHiddenForReader, arg.Subject, arg.ID, arg.Owners)
-	var hidden bool
-	err := row.Scan(&hidden)
-	return hidden, err
+type GetInboxMessageUUIDAndHiddenForReaderRow struct {
+	UUID   uuid.UUID
+	Hidden bool
+}
+
+func (q *Queries) GetInboxMessageUUIDAndHiddenForReader(ctx context.Context, arg GetInboxMessageUUIDAndHiddenForReaderParams) (GetInboxMessageUUIDAndHiddenForReaderRow, error) {
+	row := q.db.QueryRow(ctx, getInboxMessageUUIDAndHiddenForReader, arg.Subject, arg.ID, arg.Owners)
+	var i GetInboxMessageUUIDAndHiddenForReaderRow
+	err := row.Scan(&i.UUID, &i.Hidden)
+	return i, err
 }
 
 const getLatestEventLogId = `-- name: GetLatestEventLogId :one
@@ -2030,9 +2035,9 @@ type SetInboxReadStateParams struct {
 	Updated   pgtype.Timestamptz
 }
 
-// Returns the message id only when the state changed. Unread is what a
-// message without a state row already is, so that inserts nothing, and a
-// message the subject hid takes no read state.
+// Returns a row only when the state changed. The hidden guard covers a
+// reader racing their own hide; the store answers not_found for a hidden
+// message before this runs.
 func (q *Queries) SetInboxReadState(ctx context.Context, arg SetInboxReadStateParams) (int64, error) {
 	row := q.db.QueryRow(ctx, setInboxReadState,
 		arg.MessageID,

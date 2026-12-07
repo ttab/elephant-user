@@ -20,8 +20,8 @@ WHERE m.id = @id
       AND m.recipient = ANY(@owners::text[])
       AND NOT COALESCE(s.hidden, false);
 
--- name: GetInboxMessageHiddenForReader :one
-SELECT COALESCE(s.hidden, false)::bool AS hidden
+-- name: GetInboxMessageUUIDAndHiddenForReader :one
+SELECT m.uuid, COALESCE(s.hidden, false)::bool AS hidden
 FROM inbox_message AS m
      LEFT JOIN inbox_message_state AS s
        ON s.message_id = m.id AND s.subject = @subject
@@ -42,9 +42,9 @@ INSERT INTO inbox_message(
 );
 
 -- name: SetInboxReadState :one
--- Returns the message id only when the state changed. Unread is what a
--- message without a state row already is, so that inserts nothing, and a
--- message the subject hid takes no read state.
+-- Returns a row only when the state changed. The hidden guard covers a
+-- reader racing their own hide; the store answers not_found for a hidden
+-- message before this runs.
 INSERT INTO inbox_message_state (message_id, subject, is_read, hidden, updated)
 SELECT @message_id::bigint, @subject::text, @is_read::bool, false,
        @updated::timestamptz
