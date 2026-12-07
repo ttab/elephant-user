@@ -8,7 +8,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
-	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephantine/test"
 )
 
@@ -175,12 +174,12 @@ func TestCommentsFeed(t *testing.T) {
 	}
 
 	t.Run("create with mentions", func(t *testing.T) {
-		_, err := eu.Comments.CreateComment(aliceCtx, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(aliceCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:         comment1,
 			ThreadUuid:   thread,
 			DocumentUuid: doc,
 			Payload:      rpcCommentPayload("Check with", anna, reader),
-		})
+		}))
 		test.Mustf(t, err, "create the first comment")
 
 		refs := []string{
@@ -201,12 +200,12 @@ func TestCommentsFeed(t *testing.T) {
 	})
 
 	t.Run("repeat of the create", func(t *testing.T) {
-		_, err := eu.Comments.CreateComment(aliceCtx, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(aliceCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:         comment1,
 			ThreadUuid:   thread,
 			DocumentUuid: doc,
 			Payload:      rpcCommentPayload("Check with", anna, reader),
-		})
+		}))
 		test.Mustf(t, err, "repeat the first comment")
 
 		readerFeed.expectNone(t, "a repeat writes nothing")
@@ -214,10 +213,10 @@ func TestCommentsFeed(t *testing.T) {
 	})
 
 	t.Run("edit without a new mention", func(t *testing.T) {
-		_, err := eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(aliceCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment1,
 			Payload: rpcCommentPayload("Please check with", anna),
-		})
+		}))
 		test.Mustf(t, err, "edit the comment")
 
 		expectCommentRow(t, readerFeed.expectOne(t, "subscriber"),
@@ -232,10 +231,10 @@ func TestCommentsFeed(t *testing.T) {
 	})
 
 	t.Run("edit with a new mention", func(t *testing.T) {
-		_, err := eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(aliceCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment1,
 			Payload: rpcCommentPayload("Please check with", anna, bo),
-		})
+		}))
 		test.Mustf(t, err, "edit the comment")
 
 		refs := []string{
@@ -253,11 +252,11 @@ func TestCommentsFeed(t *testing.T) {
 	})
 
 	t.Run("another author posts", func(t *testing.T) {
-		_, err := eu.Comments.CreateComment(bobCtx, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(bobCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:       comment2,
 			ThreadUuid: thread,
 			Payload:    rpcCommentPayload("On it."),
-		})
+		}))
 		test.Mustf(t, err, "answer in the thread")
 
 		refs := []string{"thread=" + thread, "comment=" + comment2}
@@ -276,7 +275,7 @@ func TestCommentsFeed(t *testing.T) {
 
 	t.Run("delete", func(t *testing.T) {
 		_, err := eu.Comments.DeleteComment(aliceCtx,
-			&user.DeleteCommentRequest{Uuid: comment1})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment1}))
 		test.Mustf(t, err, "delete the comment")
 
 		refs := []string{"thread=" + thread, "comment=" + comment1}
@@ -294,7 +293,7 @@ func TestCommentsFeed(t *testing.T) {
 		aliceFeed.expectNone(t, "the actor's own delete")
 
 		_, err = eu.Comments.DeleteComment(aliceCtx,
-			&user.DeleteCommentRequest{Uuid: comment1})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment1}))
 		test.Mustf(t, err, "delete the comment again")
 
 		readerFeed.expectNone(t, "a repeated delete writes nothing")
@@ -303,7 +302,7 @@ func TestCommentsFeed(t *testing.T) {
 
 	t.Run("resolve and reopen", func(t *testing.T) {
 		_, err := eu.Comments.ResolveThread(aliceCtx,
-			&user.ResolveThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "resolve the thread")
 
 		for subject, w := range map[string]*feedWatcher{
@@ -316,13 +315,13 @@ func TestCommentsFeed(t *testing.T) {
 		aliceFeed.expectNone(t, "the actor's own resolve")
 
 		_, err = eu.Comments.ResolveThread(aliceCtx,
-			&user.ResolveThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "resolve the thread again")
 
 		readerFeed.expectNone(t, "a repeated resolve writes nothing")
 
 		_, err = eu.Comments.ReopenThread(bobCtx,
-			&user.ReopenThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ReopenThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "reopen the thread")
 
 		for subject, w := range map[string]*feedWatcher{
@@ -337,18 +336,18 @@ func TestCommentsFeed(t *testing.T) {
 
 	t.Run("reopen by posting", func(t *testing.T) {
 		_, err := eu.Comments.ResolveThread(aliceCtx,
-			&user.ResolveThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "resolve the thread")
 
 		for _, w := range []*feedWatcher{readerFeed, annaFeed, boFeed, bobFeed} {
 			w.next(t)
 		}
 
-		_, err = eu.Comments.CreateComment(bobCtx, &user.CreateCommentRequest{
+		_, err = eu.Comments.CreateComment(bobCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:       comment3,
 			ThreadUuid: thread,
 			Payload:    rpcCommentPayload("One more thing", anna),
-		})
+		}))
 		test.Mustf(t, err, "post to the resolved thread")
 
 		rows := readerFeed.next(t)
@@ -395,11 +394,11 @@ func TestCommentsFeed(t *testing.T) {
 
 		stream.quiet(t)
 
-		_, err := eu.Comments.CreateComment(aliceCtx, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(aliceCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:       comment4,
 			ThreadUuid: thread,
 			Payload:    rpcCommentPayload("Live", reader),
-		})
+		}))
 		test.Mustf(t, err, "post while the reader streams")
 
 		expectCommentRow(t, stream.row(t), reader, created, alice,

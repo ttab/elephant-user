@@ -13,10 +13,10 @@ documents: **comment threads** on repository documents, with access decided
 by the repository. It knows a person only through the claims of their token
 and keeps no membership directory.
 
-Everything lives in Postgres. Four services, `Settings`, `Messages`,
-`Comments` and `Configuration`, are served over both Twirp and Connect; two
-more in the versioned package, `NotificationsService` and `InboxService`, are
-Connect only. Every RPC needs the `user` scope except that `Ingest` takes
+Everything lives in Postgres. Two services, `Settings` and `Messages`, are
+served over both Twirp and Connect; four more in the versioned package,
+`CommentsService`, `ConfigurationService`, `NotificationsService` and
+`InboxService`, are Connect only. Every RPC needs the `user` scope except that `Ingest` takes
 `user_notify` and nothing else, writes to a shared document or a unit or org
 inbox also need `doc_admin`, and config generations need `schema_admin` and
 their reads `schema_read` or `schema_admin`.
@@ -31,7 +31,7 @@ the mentioned users, inbox writes record theirs for the recipient or the
 reader, and a client receives its rows on one long-lived
 `Stream` (see [The notification feed](docs/architecture.md#the-notification-feed)).
 Validation schemas are not baked in: they live in Postgres as **config
-generations**, are managed through the `Configuration` API, and every
+generations**, are managed through the `ConfigurationService` API, and every
 replica hot-reloads its validators when the active generation changes. And
 access to a comment thread is not decided here at all: the service asks
 elephant-repository what the caller may do with the document the thread is
@@ -79,13 +79,13 @@ internal/
   settings_service.go      Settings handlers and the SettingsStore interface they consume
   settings_store.go        PGStore: documents, properties, eventlog
   comments.go              comments feature contract: threads, comments, mentions, events, errors
-  comments_service.go      Comments handlers: document access checks, inline id check
+  comments_service.go      CommentsService handlers: document access checks, inline id check
   comments_store.go        PGStore: comment threads, comments, mentions
   notifications.go         notification feed contract: rows, references, subscriptions, events
   notifications_service.go NotificationsService handlers and the NotificationsStore interface they consume
   notifications_stream.go  the Stream handler: replay, live rows from its own fan-out listener, keepalive
   notifications_store.go   PGStore: feed fan-out, subscriptions, cursors
-  config_service.go        Configuration handlers
+  config_service.go        ConfigurationService handlers
   config.go                config feature contract: types, events, errors
   store.go                 PGStore core: notify channels, subscriber, cleaner
   config_store.go          PGStore: config generations, schemas, deprecations
@@ -131,7 +131,7 @@ arrives.
 ## Running a local dev instance
 
 The service needs Postgres and an OIDC provider whose tokens it can validate,
-and, for the `Comments` RPCs only, an elephant-repository to ask for document
+and, for the `CommentsService` RPCs only, an elephant-repository to ask for document
 permissions.
 
 ```sh
@@ -150,7 +150,7 @@ generation: `GET :1081/health/ready` is green with `schemas` reported as
 failing, and `UpdateDocument`, `SendMessage`, `CreateComment` and
 `UpdateComment` fail until a generation is registered and activated with a
 `schema_admin` token: the three seed schemas in `internal/se.ecms.user.*.json`
-are the ones to register. The `Comments` RPCs also need `REPOSITORY_ENDPOINT`;
+are the ones to register. The `CommentsService` RPCs also need `REPOSITORY_ENDPOINT`;
 without it every document permission check is refused. `docs/ops.md`
 [Common operations](docs/ops.md#common-operations) has the call.
 
@@ -216,7 +216,7 @@ Provided by elephantine's `AuthenticationCLIFlags`.
 
 | Flag | Env | Default | What it does |
 |---|---|---|---|
-| `--repository-endpoint` | `REPOSITORY_ENDPOINT` | | Base URL of elephant-repository, asked over Connect for the caller's permissions on a document with the caller's own token; 5 s timeout, answers cached 30 s. Empty: every `Comments` RPC but `ListMentions` answers `permission_denied`. |
+| `--repository-endpoint` | `REPOSITORY_ENDPOINT` | | Base URL of elephant-repository, asked over Connect for the caller's permissions on a document with the caller's own token; 5 s timeout, answers cached 30 s. Empty: every `CommentsService` RPC but `ListMentions` answers `permission_denied`. |
 
 ### Notification feed
 
@@ -240,8 +240,8 @@ positive; startup fails otherwise.
 
 ## Pending work
 
-**Retire Twirp.** Both stacks are served and the handlers speak the `rpc`
-error vocabulary. Step 3 of elephantine's `docs/migration-service.md`, dropping
+**Retire Twirp.** `Settings` and `Messages` are served on both stacks and the
+handlers speak the `rpc` error vocabulary. Step 3 of elephantine's `docs/migration-service.md`, dropping
 the `/twirp/` mount, waits for the next major release and for
 `rpc_protocol_responses_total{protocol="twirp"}` to reach zero.
 

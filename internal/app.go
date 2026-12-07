@@ -71,39 +71,35 @@ func Run(ctx context.Context, p Parameters) error {
 
 	messagesServer := user.NewMessagesServer(p.MessagesService, opts.ServerOptions())
 	settingsServer := user.NewSettingsServer(p.SettingsService, opts.ServerOptions())
-	configurationServer := user.NewConfigurationServer(
-		p.ConfigurationService, opts.ServerOptions())
-	commentsServer := user.NewCommentsServer(p.CommentsService, opts.ServerOptions())
 
 	p.APIServer.RegisterAPI(messagesServer, opts)
 	p.APIServer.RegisterAPI(settingsServer, opts)
-	p.APIServer.RegisterAPI(configurationServer, opts)
-	p.APIServer.RegisterAPI(commentsServer, opts)
 
-	// The same services on the Connect paths (/elephant.user.<Service>/).
+	// Settings and Messages again on the Connect paths
+	// (/elephant.user.<Service>/).
 	handlerOpts := opts.HandlerOptions()
 
 	messagesPath, messagesHandler := userconnect.NewMessagesServiceHandler(
 		p.MessagesService, handlerOpts...)
 	settingsPath, settingsHandler := userconnect.NewSettingsServiceHandler(
 		p.SettingsService, handlerOpts...)
-	configurationPath, configurationHandler := userconnect.NewConfigurationServiceHandler(
-		p.ConfigurationService, handlerOpts...)
-	commentsPath, commentsHandler := userconnect.NewCommentsServiceHandler(
-		p.CommentsService, handlerOpts...)
-	// Connect only (/elephant.user.v1.NotificationsService/ and
-	// /elephant.user.v1.InboxService/): there is no Twirp mount for them.
+	// Connect only (/elephant.user.v1.<Service>/): there is no Twirp mount
+	// for the v1 services.
 	notificationsPath, notificationsHandler := userv1connect.NewNotificationsServiceHandler(
 		p.NotificationsService, handlerOpts...)
 	inboxPath, inboxHandler := userv1connect.NewInboxServiceHandler(
 		p.InboxService, handlerOpts...)
+	configurationPath, configurationHandler := userv1connect.NewConfigurationServiceHandler(
+		p.ConfigurationService, handlerOpts...)
+	commentsPath, commentsHandler := userv1connect.NewCommentsServiceHandler(
+		p.CommentsService, handlerOpts...)
 
 	p.APIServer.RegisterConnect(messagesPath, messagesHandler, opts)
 	p.APIServer.RegisterConnect(settingsPath, settingsHandler, opts)
-	p.APIServer.RegisterConnect(configurationPath, configurationHandler, opts)
-	p.APIServer.RegisterConnect(commentsPath, commentsHandler, opts)
 	p.APIServer.RegisterConnect(notificationsPath, notificationsHandler, opts)
 	p.APIServer.RegisterConnect(inboxPath, inboxHandler, opts)
+	p.APIServer.RegisterConnect(configurationPath, configurationHandler, opts)
+	p.APIServer.RegisterConnect(commentsPath, commentsHandler, opts)
 
 	grp := elephantine.NewErrGroup(ctx, p.Logger,
 		elephantine.WithErrGroupMetricsRegisterer(p.Registerer))

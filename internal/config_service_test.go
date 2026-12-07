@@ -93,156 +93,156 @@ func TestConfiguration(t *testing.T) {
 
 	// The seeded generation with the embedded schemas should be active.
 	active1, err := eu.Configuration.GetActiveConfigGeneration(readCtx,
-		&user.GetActiveConfigGenerationRequest{})
+		connect.NewRequest(&userv1.GetActiveConfigGenerationRequest{}))
 	test.Mustf(t, err, "get active config generation")
 
-	test.MessageAgainstGolden(t, regenerate, active1,
+	test.MessageAgainstGolden(t, regenerate, active1.Msg,
 		filepath.Join(testData, "config_get_active_1.json"), ignoreTimestamps)
 
-	seededID := active1.Generation.Id
+	seededID := active1.Msg.Generation.Id
 
 	// Register a second generation that references the stored embedded
 	// schemas without specs and adds an extra settings schema.
 	register1, err := eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
 			Description: "extra settings schema",
-			Schemas: []*user.ConfigGenerationSchema{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "se.ecms.user.settings",
 					Version: "v1.1.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 				{
 					Name:    "se.ecms.user.inbox",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
 				{
 					Name:    "se.ecms.user.comments",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_COMMENTS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS,
 				},
 				{
 					Name:    "test-settings-extra",
 					Version: "v1.0.0",
 					Spec:    extraSettingsSpec,
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.Mustf(t, err, "register second generation")
 
-	test.MessageAgainstGolden(t, regenerate, register1,
+	test.MessageAgainstGolden(t, regenerate, register1.Msg,
 		filepath.Join(testData, "config_register_1.json"), ignoreTimestamps)
 
-	extraGenID := register1.Generation.Id
+	extraGenID := register1.Msg.Generation.Id
 
-	if register1.Generation.Active {
+	if register1.Msg.Generation.Active {
 		t.Fatal("second generation should not be active on registration")
 	}
 
 	// Re-registering the same schema set must return the same
 	// generation.
 	register2, err := eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
 			Description: "this description is ignored",
-			Schemas:     register1.Generation.Schemas,
-		})
+			Schemas:     register1.Msg.Generation.Schemas,
+		}))
 	test.Mustf(t, err, "re-register second generation")
 
-	if register2.Generation.Id != extraGenID {
+	if register2.Msg.Generation.Id != extraGenID {
 		t.Fatalf("re-registration returned generation %d, expected %d",
-			register2.Generation.Id, extraGenID)
+			register2.Msg.Generation.Id, extraGenID)
 	}
 
 	// Registration validation and access control.
 
 	_, err = eu.Configuration.RegisterConfigGeneration(userCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: register1.Generation.Schemas,
-		})
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: register1.Msg.Generation.Schemas,
+		}))
 	test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(readCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: register1.Generation.Schemas,
-		})
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: register1.Msg.Generation.Schemas,
+		}))
 	test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 	_, err = eu.Configuration.GetActiveConfigGeneration(userCtx,
-		&user.GetActiveConfigGenerationRequest{})
+		connect.NewRequest(&userv1.GetActiveConfigGenerationRequest{}))
 	test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{})
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: []*user.ConfigGenerationSchema{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "test-editorial",
 					Version: "v1.0.0",
 					Spec:    extraSettingsSpec,
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_EDITORIAL,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_EDITORIAL,
 				},
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: []*user.ConfigGenerationSchema{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "test-bad-spec",
 					Version: "v1.0.0",
 					Spec:    `{"version": 1, "nonsense": true}`,
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: []*user.ConfigGenerationSchema{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "se.ecms.user.settings",
 					Version: "v1.1.0",
 					Spec:    extraSettingsSpec,
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: []*user.ConfigGenerationSchema{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "not-stored",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	_, err = eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
-			Schemas: []*user.ConfigGenerationSchema{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "se.ecms.user.settings",
 					Version: "v1.1.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 				{
 					Name:    "se.ecms.user.settings",
 					Version: "v1.1.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	// Documents of a type that only the inactive extra generation
@@ -252,18 +252,18 @@ func TestConfiguration(t *testing.T) {
 
 	// Activate the extra generation and refresh the validator.
 	activate1, err := eu.Configuration.ActivateConfigGeneration(adminCtx,
-		&user.ActivateConfigGenerationRequest{
+		connect.NewRequest(&userv1.ActivateConfigGenerationRequest{
 			Id: extraGenID,
-		})
+		}))
 	test.Mustf(t, err, "activate second generation")
 
-	test.MessageAgainstGolden(t, regenerate, activate1,
+	test.MessageAgainstGolden(t, regenerate, activate1.Msg,
 		filepath.Join(testData, "config_activate_1.json"), ignoreTimestamps)
 
 	_, err = eu.Configuration.ActivateConfigGeneration(adminCtx,
-		&user.ActivateConfigGenerationRequest{
+		connect.NewRequest(&userv1.ActivateConfigGenerationRequest{
 			Id: 10000,
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
 	err = eu.Validator.RefreshSchemas(ctx)
@@ -275,46 +275,46 @@ func TestConfiguration(t *testing.T) {
 	// A long-poll for changes to the already known active generation
 	// returns unchanged.
 	unchanged, err := eu.Configuration.GetActiveConfigGeneration(readCtx,
-		&user.GetActiveConfigGenerationRequest{
+		connect.NewRequest(&userv1.GetActiveConfigGenerationRequest{
 			KnownId:     extraGenID,
 			WaitSeconds: 1,
 			OnlyChanged: true,
-		})
+		}))
 	test.Mustf(t, err, "long-poll unchanged active generation")
 
-	if !unchanged.Unchanged {
+	if !unchanged.Msg.Unchanged {
 		t.Fatal("expected unchanged response for known active generation")
 	}
 
 	// Listing and paging.
 
 	list1, err := eu.Configuration.ListConfigGenerations(readCtx,
-		&user.ListConfigGenerationsRequest{})
+		connect.NewRequest(&userv1.ListConfigGenerationsRequest{}))
 	test.Mustf(t, err, "list config generations")
 
-	test.MessageAgainstGolden(t, regenerate, list1,
+	test.MessageAgainstGolden(t, regenerate, list1.Msg,
 		filepath.Join(testData, "config_list_1.json"), ignoreTimestamps)
 
 	page1, err := eu.Configuration.ListConfigGenerations(readCtx,
-		&user.ListConfigGenerationsRequest{
+		connect.NewRequest(&userv1.ListConfigGenerationsRequest{
 			PageSize: 1,
-		})
+		}))
 	test.Mustf(t, err, "list config generations with page size")
 
-	if len(page1.Generations) != 1 ||
-		page1.Generations[0].Id != extraGenID {
+	if len(page1.Msg.Generations) != 1 ||
+		page1.Msg.Generations[0].Id != extraGenID {
 		t.Fatalf("expected a single generation %d in the first page",
 			extraGenID)
 	}
 
 	page2, err := eu.Configuration.ListConfigGenerations(readCtx,
-		&user.ListConfigGenerationsRequest{
+		connect.NewRequest(&userv1.ListConfigGenerationsRequest{
 			Before: extraGenID,
-		})
+		}))
 	test.Mustf(t, err, "list config generations before the latest")
 
-	if len(page2.Generations) != 1 ||
-		page2.Generations[0].Id != seededID {
+	if len(page2.Msg.Generations) != 1 ||
+		page2.Msg.Generations[0].Id != seededID {
 		t.Fatalf("expected only the seeded generation %d before %d",
 			seededID, extraGenID)
 	}
@@ -322,33 +322,33 @@ func TestConfiguration(t *testing.T) {
 	// Schema reads.
 
 	schemaRes, err := eu.Configuration.GetSchema(readCtx,
-		&user.GetSchemaRequest{
+		connect.NewRequest(&userv1.GetSchemaRequest{
 			Name: "se.ecms.user.settings",
-		})
+		}))
 	test.Mustf(t, err, "get active settings schema")
 
-	if schemaRes.Version != "v1.1.0" ||
-		schemaRes.Usage != user.SchemaUsage_SCHEMA_USAGE_SETTINGS {
+	if schemaRes.Msg.Version != "v1.1.0" ||
+		schemaRes.Msg.Usage != userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS {
 		t.Fatalf("unexpected version %q or usage %q for settings schema",
-			schemaRes.Version, schemaRes.Usage)
+			schemaRes.Msg.Version, schemaRes.Msg.Usage)
 	}
 
 	commentsSchema, err := eu.Configuration.GetSchema(readCtx,
-		&user.GetSchemaRequest{
+		connect.NewRequest(&userv1.GetSchemaRequest{
 			Name: "se.ecms.user.comments",
-		})
+		}))
 	test.Mustf(t, err, "get active comments schema")
 
-	if commentsSchema.Version != "v1.0.0" ||
-		commentsSchema.Usage != user.SchemaUsage_SCHEMA_USAGE_COMMENTS {
+	if commentsSchema.Msg.Version != "v1.0.0" ||
+		commentsSchema.Msg.Usage != userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS {
 		t.Fatalf("unexpected version %q or usage %q for comments schema",
-			commentsSchema.Version, commentsSchema.Usage)
+			commentsSchema.Msg.Version, commentsSchema.Msg.Usage)
 	}
 
 	_, err = eu.Configuration.GetSchema(readCtx,
-		&user.GetSchemaRequest{
+		connect.NewRequest(&userv1.GetSchemaRequest{
 			Name: "no-such-schema",
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodeNotFound)
 
 	// Long-poll for generation changes while registering and
@@ -356,57 +356,57 @@ func TestConfiguration(t *testing.T) {
 
 	var (
 		wg     sync.WaitGroup
-		polled *user.GetActiveConfigGenerationResponse
+		polled *userv1.GetActiveConfigGenerationResponse
 	)
 
 	wg.Go(func() {
 		res, err := eu.Configuration.GetActiveConfigGeneration(readCtx,
-			&user.GetActiveConfigGenerationRequest{
+			connect.NewRequest(&userv1.GetActiveConfigGenerationRequest{
 				KnownId:     extraGenID,
 				WaitSeconds: 10,
 				OnlyChanged: true,
-			})
+			}))
 		test.Mustf(t, err, "long-poll active generation")
 
-		polled = res
+		polled = res.Msg
 	})
 
 	// Let the polling listener be registered before triggering.
 	time.Sleep(50 * time.Millisecond)
 
 	register3, err := eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
 			Description: "deprecated title schema",
 			Activate:    true,
-			Schemas: []*user.ConfigGenerationSchema{
+			Schemas: []*userv1.ConfigGenerationSchema{
 				{
 					Name:    "se.ecms.user.settings",
 					Version: "v1.1.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 				{
 					Name:    "se.ecms.user.inbox",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_INBOX,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_INBOX,
 				},
 				{
 					Name:    "se.ecms.user.comments",
 					Version: "v1.0.0",
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_COMMENTS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS,
 				},
 				{
 					Name:    "test-settings-deprecated",
 					Version: "v1.0.0",
 					Spec:    deprecatedSettingsSpec,
-					Usage:   user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+					Usage:   userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
 				},
 			},
-		})
+		}))
 	test.Mustf(t, err, "register and activate third generation")
 
-	deprecatedGenID := register3.Generation.Id
+	deprecatedGenID := register3.Msg.Generation.Id
 
-	if !register3.Generation.Active {
+	if !register3.Msg.Generation.Active {
 		t.Fatal("third generation should be active on registration")
 	}
 
@@ -452,21 +452,21 @@ func TestConfiguration(t *testing.T) {
 	}
 
 	_, err = eu.Configuration.UpdateDeprecation(readCtx,
-		&user.UpdateDeprecationRequest{
-			Deprecation: &user.Deprecation{
+		connect.NewRequest(&userv1.UpdateDeprecationRequest{
+			Deprecation: &userv1.Deprecation{
 				Label:    "test-title",
 				Enforced: true,
 			},
-		})
+		}))
 	test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 	_, err = eu.Configuration.UpdateDeprecation(adminCtx,
-		&user.UpdateDeprecationRequest{
-			Deprecation: &user.Deprecation{
+		connect.NewRequest(&userv1.UpdateDeprecationRequest{
+			Deprecation: &userv1.Deprecation{
 				Label:    "test-title",
 				Enforced: true,
 			},
-		})
+		}))
 	test.Mustf(t, err, "enforce deprecation")
 
 	err = eu.Validator.RefreshSchemas(ctx)
@@ -476,26 +476,26 @@ func TestConfiguration(t *testing.T) {
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 	deprecations, err := eu.Configuration.GetDeprecations(readCtx,
-		&user.GetDeprecationsRequest{})
+		connect.NewRequest(&userv1.GetDeprecationsRequest{}))
 	test.Mustf(t, err, "get deprecations")
 
-	test.MessageAgainstGolden(t, regenerate, deprecations,
+	test.MessageAgainstGolden(t, regenerate, deprecations.Msg,
 		filepath.Join(testData, "config_deprecations_1.json"), ignoreTimestamps)
 
 	// Re-registering an existing inactive generation with activate set
 	// activates it.
 	register4, err := eu.Configuration.RegisterConfigGeneration(adminCtx,
-		&user.RegisterConfigGenerationRequest{
+		connect.NewRequest(&userv1.RegisterConfigGenerationRequest{
 			Activate: true,
-			Schemas:  register1.Generation.Schemas,
-		})
+			Schemas:  register1.Msg.Generation.Schemas,
+		}))
 	test.Mustf(t, err, "re-register second generation with activate")
 
-	if register4.Generation.Id != extraGenID || !register4.Generation.Active {
+	if register4.Msg.Generation.Id != extraGenID || !register4.Msg.Generation.Active {
 		t.Fatalf(
 			"expected generation %d to be activated on re-registration, got %d (active: %v)",
-			extraGenID, register4.Generation.Id,
-			register4.Generation.Active,
+			extraGenID, register4.Msg.Generation.Id,
+			register4.Msg.Generation.Active,
 		)
 	}
 }

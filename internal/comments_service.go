@@ -8,18 +8,20 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
+	"github.com/ttab/elephant-api/elephant/user/v1/userv1connect"
 	newsdoc_rpc "github.com/ttab/elephant-api/newsdoc"
-	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephant-user/postgres"
 	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/newsdoc"
 	"golang.org/x/net/html"
 )
 
-// CommentsService implements the Comments RPCs. Every RPC needs the user
-// scope, and access to a thread follows the caller's permissions on the
-// repository document it is on.
+// CommentsService implements the CommentsService RPCs. Every RPC needs the
+// user scope, and access to a thread follows the caller's permissions on
+// the repository document it is on. It is served on Connect only.
 type CommentsService struct {
 	store       CommentsStore
 	validator   DocumentValidator
@@ -38,7 +40,7 @@ func NewCommentsService(
 }
 
 // Interface guard.
-var _ user.Comments = &CommentsService{}
+var _ userv1connect.CommentsServiceHandler = &CommentsService{}
 
 // requireDocumentAccess checks the caller's access to the document through
 // the service's permissions lookup.
@@ -169,29 +171,29 @@ func elementID(tok html.Token) string {
 	return ""
 }
 
-// CreateComment implements [user.Comments].
+// CreateComment implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) CreateComment(
-	ctx context.Context, req *user.CreateCommentRequest,
-) (*user.CreateCommentResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.CreateCommentRequest],
+) (*connect.Response[userv1.CreateCommentResponse], error) {
 	auth, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	commentUUID, err := parseUUID("uuid", req.Uuid)
+	commentUUID, err := parseUUID("uuid", req.Msg.Uuid)
 	if err != nil {
 		return nil, err
 	}
 
-	threadUUID, err := parseUUID("thread_uuid", req.ThreadUuid)
+	threadUUID, err := parseUUID("thread_uuid", req.Msg.ThreadUuid)
 	if err != nil {
 		return nil, err
 	}
 
 	var requestedDoc uuid.UUID
 
-	if req.DocumentUuid != "" {
-		requestedDoc, err = parseUUID("document_uuid", req.DocumentUuid)
+	if req.Msg.DocumentUuid != "" {
+		requestedDoc, err = parseUUID("document_uuid", req.Msg.DocumentUuid)
 		if err != nil {
 			return nil, err
 		}
@@ -199,8 +201,8 @@ func (s *CommentsService) CreateComment(
 
 	// Checked on an existing thread too, where the kind is otherwise
 	// ignored, so that a caller sending a bad kind is always told.
-	if req.Kind != "" {
-		err = checkReverseDomainNotation(req.Kind, kindMinLabels)
+	if req.Msg.Kind != "" {
+		err = checkReverseDomainNotation(req.Msg.Kind, kindMinLabels)
 		if err != nil {
 			return nil, rpc.InvalidArgument("kind", err.Error())
 		}
@@ -232,7 +234,7 @@ func (s *CommentsService) CreateComment(
 		return nil, err
 	}
 
-	payload, err := s.validateCommentPayload(ctx, req.Payload)
+	payload, err := s.validateCommentPayload(ctx, req.Msg.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +248,7 @@ func (s *CommentsService) CreateComment(
 		Author:     auth.Claims.Subject,
 		AuthorName: auth.Claims.Name,
 		Payload:    payload,
-	}, documentUUID, req.Kind)
+	}, documentUUID, req.Msg.Kind)
 
 	switch {
 	case errors.Is(err, ErrCommentThreadNotFound):
@@ -270,10 +272,10 @@ func (s *CommentsService) CreateComment(
 		return nil, rpc.Internalf("create comment: %w", err)
 	}
 
-	return &user.CreateCommentResponse{
+	return connect.NewResponse(&userv1.CreateCommentResponse{
 		Comment: rpcComment,
 		Thread:  rpcThread,
-	}, nil
+	}), nil
 }
 
 func newThreadNeedsDocumentError() error {
@@ -303,16 +305,16 @@ func (s *CommentsService) commentDocument(
 	return documentUUID, nil
 }
 
-// UpdateComment implements [user.Comments].
+// UpdateComment implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) UpdateComment(
-	ctx context.Context, req *user.UpdateCommentRequest,
-) (*user.UpdateCommentResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.UpdateCommentRequest],
+) (*connect.Response[userv1.UpdateCommentResponse], error) {
 	auth, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	commentUUID, err := parseUUID("uuid", req.Uuid)
+	commentUUID, err := parseUUID("uuid", req.Msg.Uuid)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +329,7 @@ func (s *CommentsService) UpdateComment(
 		return nil, err
 	}
 
-	payload, err := s.validateCommentPayload(ctx, req.Payload)
+	payload, err := s.validateCommentPayload(ctx, req.Msg.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -352,19 +354,19 @@ func (s *CommentsService) UpdateComment(
 		return nil, rpc.Internalf("update comment: %w", err)
 	}
 
-	return &user.UpdateCommentResponse{Comment: rpcComment}, nil
+	return connect.NewResponse(&userv1.UpdateCommentResponse{Comment: rpcComment}), nil
 }
 
-// DeleteComment implements [user.Comments].
+// DeleteComment implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) DeleteComment(
-	ctx context.Context, req *user.DeleteCommentRequest,
-) (*user.DeleteCommentResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.DeleteCommentRequest],
+) (*connect.Response[userv1.DeleteCommentResponse], error) {
 	auth, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	commentUUID, err := parseUUID("uuid", req.Uuid)
+	commentUUID, err := parseUUID("uuid", req.Msg.Uuid)
 	if err != nil {
 		return nil, err
 	}
@@ -392,19 +394,19 @@ func (s *CommentsService) DeleteComment(
 		return nil, rpc.Internalf("delete comment: %w", err)
 	}
 
-	return &user.DeleteCommentResponse{}, nil
+	return connect.NewResponse(&userv1.DeleteCommentResponse{}), nil
 }
 
-// GetThread implements [user.Comments].
+// GetThread implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) GetThread(
-	ctx context.Context, req *user.GetThreadRequest,
-) (*user.GetThreadResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.GetThreadRequest],
+) (*connect.Response[userv1.GetThreadResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	threadUUID, err := parseUUID("uuid", req.Uuid)
+	threadUUID, err := parseUUID("uuid", req.Msg.Uuid)
 	if err != nil {
 		return nil, err
 	}
@@ -428,19 +430,19 @@ func (s *CommentsService) GetThread(
 		return nil, rpc.Internalf("get thread: %w", err)
 	}
 
-	return &user.GetThreadResponse{Thread: rpcThread}, nil
+	return connect.NewResponse(&userv1.GetThreadResponse{Thread: rpcThread}), nil
 }
 
-// ListThreads implements [user.Comments].
+// ListThreads implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) ListThreads(
-	ctx context.Context, req *user.ListThreadsRequest,
-) (*user.ListThreadsResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.ListThreadsRequest],
+) (*connect.Response[userv1.ListThreadsResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	documentUUID, err := parseUUID("document_uuid", req.DocumentUuid)
+	documentUUID, err := parseUUID("document_uuid", req.Msg.DocumentUuid)
 	if err != nil {
 		return nil, err
 	}
@@ -450,13 +452,13 @@ func (s *CommentsService) ListThreads(
 		return nil, err
 	}
 
-	threads, err := s.store.ListThreads(ctx, documentUUID, req.IncludeResolved)
+	threads, err := s.store.ListThreads(ctx, documentUUID, req.Msg.IncludeResolved)
 	if err != nil {
 		return nil, rpc.Internalf("list threads: %w", err)
 	}
 
-	res := user.ListThreadsResponse{
-		Threads: make([]*user.CommentThread, len(threads)),
+	res := userv1.ListThreadsResponse{
+		Threads: make([]*userv1.CommentThread, len(threads)),
 	}
 
 	for i := range threads {
@@ -468,36 +470,36 @@ func (s *CommentsService) ListThreads(
 		res.Threads[i] = t
 	}
 
-	return &res, nil
+	return connect.NewResponse(&res), nil
 }
 
-// ResolveThread implements [user.Comments].
+// ResolveThread implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) ResolveThread(
-	ctx context.Context, req *user.ResolveThreadRequest,
-) (*user.ResolveThreadResponse, error) {
-	thread, err := s.setThreadResolved(ctx, req.Uuid, true)
+	ctx context.Context, req *connect.Request[userv1.ResolveThreadRequest],
+) (*connect.Response[userv1.ResolveThreadResponse], error) {
+	thread, err := s.setThreadResolved(ctx, req.Msg.Uuid, true)
 	if err != nil {
 		return nil, err
 	}
 
-	return &user.ResolveThreadResponse{Thread: thread}, nil
+	return connect.NewResponse(&userv1.ResolveThreadResponse{Thread: thread}), nil
 }
 
-// ReopenThread implements [user.Comments].
+// ReopenThread implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) ReopenThread(
-	ctx context.Context, req *user.ReopenThreadRequest,
-) (*user.ReopenThreadResponse, error) {
-	thread, err := s.setThreadResolved(ctx, req.Uuid, false)
+	ctx context.Context, req *connect.Request[userv1.ReopenThreadRequest],
+) (*connect.Response[userv1.ReopenThreadResponse], error) {
+	thread, err := s.setThreadResolved(ctx, req.Msg.Uuid, false)
 	if err != nil {
 		return nil, err
 	}
 
-	return &user.ReopenThreadResponse{Thread: thread}, nil
+	return connect.NewResponse(&userv1.ReopenThreadResponse{Thread: thread}), nil
 }
 
 func (s *CommentsService) setThreadResolved(
 	ctx context.Context, rawUUID string, resolve bool,
-) (*user.CommentThread, error) {
+) (*userv1.CommentThread, error) {
 	auth, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
@@ -544,40 +546,40 @@ func (s *CommentsService) setThreadResolved(
 	return rpcThread, nil
 }
 
-// ListMentions implements [user.Comments].
+// ListMentions implements [userv1connect.CommentsServiceHandler].
 func (s *CommentsService) ListMentions(
-	ctx context.Context, req *user.ListMentionsRequest,
-) (*user.ListMentionsResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.ListMentionsRequest],
+) (*connect.Response[userv1.ListMentionsResponse], error) {
 	auth, err := rpc.RequireAnyScope(ctx, ScopeUser)
 	if err != nil {
 		return nil, err
 	}
 
-	if req.Size < 0 {
+	if req.Msg.Size < 0 {
 		return nil, rpc.InvalidArgument("size", "cannot be negative")
 	}
 
 	var before time.Time
 
-	if req.Before != "" {
-		before, err = time.Parse(time.RFC3339, req.Before)
+	if req.Msg.Before != "" {
+		before, err = time.Parse(time.RFC3339, req.Msg.Before)
 		if err != nil {
 			return nil, rpc.InvalidArgument("before", err.Error())
 		}
 	}
 
 	mentions, err := s.store.ListMentions(
-		ctx, auth.Claims.Subject, before, clampSize(req.Size))
+		ctx, auth.Claims.Subject, before, clampSize(req.Msg.Size))
 	if err != nil {
 		return nil, rpc.Internalf("list mentions: %w", err)
 	}
 
-	res := user.ListMentionsResponse{
-		Mentions: make([]*user.Mention, len(mentions)),
+	res := userv1.ListMentionsResponse{
+		Mentions: make([]*userv1.Mention, len(mentions)),
 	}
 
 	for i, m := range mentions {
-		res.Mentions[i] = &user.Mention{
+		res.Mentions[i] = &userv1.Mention{
 			CommentUuid:  m.CommentUUID.String(),
 			ThreadUuid:   m.ThreadUUID.String(),
 			DocumentUuid: m.DocumentUUID.String(),
@@ -587,7 +589,7 @@ func (s *CommentsService) ListMentions(
 		}
 	}
 
-	return &res, nil
+	return connect.NewResponse(&res), nil
 }
 
 // formatCommentTime formats a comment timestamp as RFC3339 with its
@@ -605,8 +607,8 @@ func optionalCommentTime(t *time.Time) string {
 	return formatCommentTime(*t)
 }
 
-func commentToRPC(c Comment) (*user.Comment, error) {
-	res := user.Comment{
+func commentToRPC(c Comment) (*userv1.Comment, error) {
+	res := userv1.Comment{
 		Uuid:       c.UUID.String(),
 		ThreadUuid: c.ThreadUUID.String(),
 		Author:     c.Author,
@@ -633,8 +635,8 @@ func commentToRPC(c Comment) (*user.Comment, error) {
 
 // threadToRPC maps a thread, with its comments when withComments is set.
 // The responses to writes carry the thread without its comments.
-func threadToRPC(t CommentThread, withComments bool) (*user.CommentThread, error) {
-	res := user.CommentThread{
+func threadToRPC(t CommentThread, withComments bool) (*userv1.CommentThread, error) {
+	res := userv1.CommentThread{
 		Uuid:         t.UUID.String(),
 		DocumentUuid: t.DocumentUUID.String(),
 		Kind:         t.Kind,
@@ -650,7 +652,7 @@ func threadToRPC(t CommentThread, withComments bool) (*user.CommentThread, error
 		return &res, nil
 	}
 
-	res.Comments = make([]*user.Comment, len(t.Comments))
+	res.Comments = make([]*userv1.Comment, len(t.Comments))
 
 	for i := range t.Comments {
 		c, err := commentToRPC(t.Comments[i])

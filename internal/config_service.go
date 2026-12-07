@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/ttab/elephant-api/user"
+	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
+	"github.com/ttab/elephant-api/elephant/user/v1/userv1connect"
 	"github.com/ttab/elephant-user/postgres"
 	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/revisor"
@@ -44,14 +45,15 @@ type ConfigurationStore interface {
 	OnSchemaUpdate(ctx context.Context, ch chan SchemaEvent)
 }
 
-// ConfigurationService implements the user.Configuration Twirp service.
+// ConfigurationService implements the ConfigurationService RPCs. It is
+// served on Connect only.
 type ConfigurationService struct {
 	logger *slog.Logger
 	store  ConfigurationStore
 }
 
 // Interface guard.
-var _ user.Configuration = &ConfigurationService{}
+var _ userv1connect.ConfigurationServiceHandler = &ConfigurationService{}
 
 func NewConfigurationService(
 	logger *slog.Logger, store ConfigurationStore,
@@ -62,26 +64,26 @@ func NewConfigurationService(
 	}
 }
 
-// RegisterConfigGeneration implements user.Configuration.
+// RegisterConfigGeneration implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) RegisterConfigGeneration(
-	ctx context.Context, req *user.RegisterConfigGenerationRequest,
-) (*user.RegisterConfigGenerationResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.RegisterConfigGenerationRequest],
+) (*connect.Response[userv1.RegisterConfigGenerationResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx, ScopeSchemaAdmin)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(req.Schemas) == 0 {
+	if len(req.Msg.Schemas) == 0 {
 		return nil, rpc.RequiredArgument("schemas")
 	}
 
-	schemas := make([]ConfigSchema, len(req.Schemas))
-	seen := make(map[string]bool, len(req.Schemas))
+	schemas := make([]ConfigSchema, len(req.Msg.Schemas))
+	seen := make(map[string]bool, len(req.Msg.Schemas))
 
 	// Constraint sets grouped by usage for the validator dry-run.
 	grouped := make(map[postgres.SchemaUsage][]revisor.ConstraintSet)
 
-	for i, schema := range req.Schemas {
+	for i, schema := range req.Msg.Schemas {
 		if schema.Name == "" {
 			return nil, rpc.RequiredArgument(
 				fmt.Sprintf("schemas.%d.name", i))
@@ -135,23 +137,23 @@ func (s *ConfigurationService) RegisterConfigGeneration(
 	}
 
 	gen, err := s.store.RegisterConfigGeneration(
-		ctx, req.Description, schemas, req.Activate)
+		ctx, req.Msg.Description, schemas, req.Msg.Activate)
 	if errors.Is(err, ErrSchemaMismatch) || errors.Is(err, ErrSchemaSpecMissing) {
 		return nil, rpc.Errorf(connect.CodeInvalidArgument, "%w", err)
 	} else if err != nil {
 		return nil, rpc.Internalf("register generation: %w", err)
 	}
 
-	return &user.RegisterConfigGenerationResponse{
+	return connect.NewResponse(&userv1.RegisterConfigGenerationResponse{
 		Generation: configGenerationToRPC(gen),
-	}, nil
+	}), nil
 }
 
 // resolveConstraintSet decodes the supplied schema spec, or loads the
 // stored spec when none is supplied. The index names the request field
 // in argument errors.
 func (s *ConfigurationService) resolveConstraintSet(
-	ctx context.Context, i int, schema *user.ConfigGenerationSchema,
+	ctx context.Context, i int, schema *userv1.ConfigGenerationSchema,
 ) (revisor.ConstraintSet, error) {
 	var cs revisor.ConstraintSet
 
@@ -191,35 +193,35 @@ func (s *ConfigurationService) resolveConstraintSet(
 	return cs, nil
 }
 
-// ActivateConfigGeneration implements user.Configuration.
+// ActivateConfigGeneration implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) ActivateConfigGeneration(
-	ctx context.Context, req *user.ActivateConfigGenerationRequest,
-) (*user.ActivateConfigGenerationResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.ActivateConfigGenerationRequest],
+) (*connect.Response[userv1.ActivateConfigGenerationResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx, ScopeSchemaAdmin)
 	if err != nil {
 		return nil, err
 	}
 
-	if req.Id < 1 {
+	if req.Msg.Id < 1 {
 		return nil, rpc.RequiredArgument("id")
 	}
 
-	gen, err := s.store.ActivateConfigGeneration(ctx, req.Id)
+	gen, err := s.store.ActivateConfigGeneration(ctx, req.Msg.Id)
 	if errors.Is(err, ErrGenerationNotFound) {
 		return nil, rpc.NotFound("no such generation")
 	} else if err != nil {
 		return nil, rpc.Internalf("activate generation: %w", err)
 	}
 
-	return &user.ActivateConfigGenerationResponse{
+	return connect.NewResponse(&userv1.ActivateConfigGenerationResponse{
 		Generation: configGenerationToRPC(gen),
-	}, nil
+	}), nil
 }
 
-// GetActiveConfigGeneration implements user.Configuration.
+// GetActiveConfigGeneration implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) GetActiveConfigGeneration(
-	ctx context.Context, req *user.GetActiveConfigGenerationRequest,
-) (*user.GetActiveConfigGenerationResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.GetActiveConfigGenerationRequest],
+) (*connect.Response[userv1.GetActiveConfigGenerationResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx,
 		ScopeSchemaAdmin, ScopeSchemaRead)
 	if err != nil {
@@ -227,7 +229,7 @@ func (s *ConfigurationService) GetActiveConfigGeneration(
 	}
 
 	changed, err := s.waitForGenerationChange(
-		ctx, req.KnownId, req.WaitSeconds)
+		ctx, req.Msg.KnownId, req.Msg.WaitSeconds)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, waitEndedError(ctx)
@@ -237,10 +239,10 @@ func (s *ConfigurationService) GetActiveConfigGeneration(
 			"wait for generation change: %w", err)
 	}
 
-	if !changed && req.OnlyChanged {
-		return &user.GetActiveConfigGenerationResponse{
+	if !changed && req.Msg.OnlyChanged {
+		return connect.NewResponse(&userv1.GetActiveConfigGenerationResponse{
 			Unchanged: true,
-		}, nil
+		}), nil
 	}
 
 	gen, err := s.store.GetActiveConfigGeneration(ctx)
@@ -249,12 +251,12 @@ func (s *ConfigurationService) GetActiveConfigGeneration(
 	}
 
 	if gen == nil {
-		return &user.GetActiveConfigGenerationResponse{}, nil
+		return connect.NewResponse(&userv1.GetActiveConfigGenerationResponse{}), nil
 	}
 
-	return &user.GetActiveConfigGenerationResponse{
+	return connect.NewResponse(&userv1.GetActiveConfigGenerationResponse{
 		Generation: configGenerationToRPC(gen),
-	}, nil
+	}), nil
 }
 
 func (s *ConfigurationService) waitForGenerationChange(
@@ -291,17 +293,17 @@ func (s *ConfigurationService) waitForGenerationChange(
 	}
 }
 
-// ListConfigGenerations implements user.Configuration.
+// ListConfigGenerations implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) ListConfigGenerations(
-	ctx context.Context, req *user.ListConfigGenerationsRequest,
-) (*user.ListConfigGenerationsResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.ListConfigGenerationsRequest],
+) (*connect.Response[userv1.ListConfigGenerationsResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx,
 		ScopeSchemaAdmin, ScopeSchemaRead)
 	if err != nil {
 		return nil, err
 	}
 
-	pageSize := req.PageSize
+	pageSize := req.Msg.PageSize
 
 	if pageSize <= 0 {
 		pageSize = 50
@@ -311,54 +313,54 @@ func (s *ConfigurationService) ListConfigGenerations(
 		pageSize = 200
 	}
 
-	generations, err := s.store.ListConfigGenerations(ctx, req.Before, pageSize)
+	generations, err := s.store.ListConfigGenerations(ctx, req.Msg.Before, pageSize)
 	if err != nil {
 		return nil, rpc.Internalf("list generations: %w", err)
 	}
 
-	res := user.ListConfigGenerationsResponse{
-		Generations: make([]*user.ConfigGeneration, len(generations)),
+	res := userv1.ListConfigGenerationsResponse{
+		Generations: make([]*userv1.ConfigGeneration, len(generations)),
 	}
 
 	for i, gen := range generations {
 		res.Generations[i] = configGenerationToRPC(gen)
 	}
 
-	return &res, nil
+	return connect.NewResponse(&res), nil
 }
 
-// GetSchema implements user.Configuration.
+// GetSchema implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) GetSchema(
-	ctx context.Context, req *user.GetSchemaRequest,
-) (*user.GetSchemaResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.GetSchemaRequest],
+) (*connect.Response[userv1.GetSchemaResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx,
 		ScopeSchemaAdmin, ScopeSchemaRead)
 	if err != nil {
 		return nil, err
 	}
 
-	if req.Name == "" {
+	if req.Msg.Name == "" {
 		return nil, rpc.RequiredArgument("name")
 	}
 
-	schema, err := s.store.GetSchema(ctx, req.Name, req.Version)
+	schema, err := s.store.GetSchema(ctx, req.Msg.Name, req.Msg.Version)
 	if errors.Is(err, ErrSchemaNotFound) {
 		return nil, rpc.NotFound("no such schema")
 	} else if err != nil {
 		return nil, rpc.Internalf("get schema: %w", err)
 	}
 
-	return &user.GetSchemaResponse{
+	return connect.NewResponse(&userv1.GetSchemaResponse{
 		Version: schema.Version,
 		Spec:    string(schema.Spec),
 		Usage:   schemaUsageToRPC(schema.Usage),
-	}, nil
+	}), nil
 }
 
-// GetDeprecations implements user.Configuration.
+// GetDeprecations implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) GetDeprecations(
-	ctx context.Context, _ *user.GetDeprecationsRequest,
-) (*user.GetDeprecationsResponse, error) {
+	ctx context.Context, _ *connect.Request[userv1.GetDeprecationsRequest],
+) (*connect.Response[userv1.GetDeprecationsResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx,
 		ScopeSchemaAdmin, ScopeSchemaRead)
 	if err != nil {
@@ -370,56 +372,56 @@ func (s *ConfigurationService) GetDeprecations(
 		return nil, rpc.Internalf("list deprecations: %w", err)
 	}
 
-	res := user.GetDeprecationsResponse{
-		Deprecations: make([]*user.Deprecation, len(deprecations)),
+	res := userv1.GetDeprecationsResponse{
+		Deprecations: make([]*userv1.Deprecation, len(deprecations)),
 	}
 
 	for i, dep := range deprecations {
-		res.Deprecations[i] = &user.Deprecation{
+		res.Deprecations[i] = &userv1.Deprecation{
 			Label:    dep.Label,
 			Enforced: dep.Enforced,
 		}
 	}
 
-	return &res, nil
+	return connect.NewResponse(&res), nil
 }
 
-// UpdateDeprecation implements user.Configuration.
+// UpdateDeprecation implements [userv1connect.ConfigurationServiceHandler].
 func (s *ConfigurationService) UpdateDeprecation(
-	ctx context.Context, req *user.UpdateDeprecationRequest,
-) (*user.UpdateDeprecationResponse, error) {
+	ctx context.Context, req *connect.Request[userv1.UpdateDeprecationRequest],
+) (*connect.Response[userv1.UpdateDeprecationResponse], error) {
 	_, err := rpc.RequireAnyScope(ctx, ScopeSchemaAdmin)
 	if err != nil {
 		return nil, err
 	}
 
-	if req.Deprecation == nil {
+	if req.Msg.Deprecation == nil {
 		return nil, rpc.RequiredArgument("deprecation")
 	}
 
-	if req.Deprecation.Label == "" {
+	if req.Msg.Deprecation.Label == "" {
 		return nil, rpc.RequiredArgument("deprecation.label")
 	}
 
 	err = s.store.UpdateDeprecation(ctx, Deprecation{
-		Label:    req.Deprecation.Label,
-		Enforced: req.Deprecation.Enforced,
+		Label:    req.Msg.Deprecation.Label,
+		Enforced: req.Msg.Deprecation.Enforced,
 	})
 	if err != nil {
 		return nil, rpc.Internalf("update deprecation: %w", err)
 	}
 
-	return &user.UpdateDeprecationResponse{}, nil
+	return connect.NewResponse(&userv1.UpdateDeprecationResponse{}), nil
 }
 
-func configGenerationToRPC(gen *ConfigGeneration) *user.ConfigGeneration {
-	res := user.ConfigGeneration{
+func configGenerationToRPC(gen *ConfigGeneration) *userv1.ConfigGeneration {
+	res := userv1.ConfigGeneration{
 		Id:          gen.ID,
 		Description: gen.Description,
 		Active:      gen.Active,
 		Created:     gen.Created.Format(time.RFC3339),
 		Schemas: make(
-			[]*user.ConfigGenerationSchema, len(gen.Schemas)),
+			[]*userv1.ConfigGenerationSchema, len(gen.Schemas)),
 	}
 
 	if gen.Activated != nil {
@@ -427,7 +429,7 @@ func configGenerationToRPC(gen *ConfigGeneration) *user.ConfigGeneration {
 	}
 
 	for i, schema := range gen.Schemas {
-		res.Schemas[i] = &user.ConfigGenerationSchema{
+		res.Schemas[i] = &userv1.ConfigGenerationSchema{
 			Name:    schema.Name,
 			Version: schema.Version,
 			Spec:    string(schema.Spec),
@@ -438,36 +440,36 @@ func configGenerationToRPC(gen *ConfigGeneration) *user.ConfigGeneration {
 	return &res
 }
 
-func schemaUsageFromRPC(usage user.SchemaUsage) (postgres.SchemaUsage, error) {
+func schemaUsageFromRPC(usage userv1.SchemaUsage) (postgres.SchemaUsage, error) {
 	switch usage {
-	case user.SchemaUsage_SCHEMA_USAGE_SETTINGS:
+	case userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS:
 		return postgres.SchemaUsageSettings, nil
-	case user.SchemaUsage_SCHEMA_USAGE_INBOX:
+	case userv1.SchemaUsage_SCHEMA_USAGE_INBOX:
 		return postgres.SchemaUsageInbox, nil
-	case user.SchemaUsage_SCHEMA_USAGE_COMMENTS:
+	case userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS:
 		return postgres.SchemaUsageComments, nil
-	case user.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED,
-		user.SchemaUsage_SCHEMA_USAGE_EDITORIAL,
-		user.SchemaUsage_SCHEMA_USAGE_DISTRIBUTION:
+	case userv1.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED,
+		userv1.SchemaUsage_SCHEMA_USAGE_EDITORIAL,
+		userv1.SchemaUsage_SCHEMA_USAGE_DISTRIBUTION:
 		return "", fmt.Errorf(
 			"usage must be one of %q, %q or %q",
-			user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
-			user.SchemaUsage_SCHEMA_USAGE_INBOX,
-			user.SchemaUsage_SCHEMA_USAGE_COMMENTS)
+			userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS,
+			userv1.SchemaUsage_SCHEMA_USAGE_INBOX,
+			userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS)
 	default:
 		return "", fmt.Errorf("unknown usage %d", usage)
 	}
 }
 
-func schemaUsageToRPC(usage postgres.SchemaUsage) user.SchemaUsage {
+func schemaUsageToRPC(usage postgres.SchemaUsage) userv1.SchemaUsage {
 	switch usage {
 	case postgres.SchemaUsageSettings:
-		return user.SchemaUsage_SCHEMA_USAGE_SETTINGS
+		return userv1.SchemaUsage_SCHEMA_USAGE_SETTINGS
 	case postgres.SchemaUsageInbox:
-		return user.SchemaUsage_SCHEMA_USAGE_INBOX
+		return userv1.SchemaUsage_SCHEMA_USAGE_INBOX
 	case postgres.SchemaUsageComments:
-		return user.SchemaUsage_SCHEMA_USAGE_COMMENTS
+		return userv1.SchemaUsage_SCHEMA_USAGE_COMMENTS
 	default:
-		return user.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED
+		return userv1.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED
 	}
 }

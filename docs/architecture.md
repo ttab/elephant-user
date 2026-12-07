@@ -87,7 +87,7 @@ serves every RPC, LISTENs on its own connection and reloads its own
 validator; replicas scale reads and long-polls linearly.
 
 The permission lookup is the service's only outbound call. It is made inside
-a `Comments` handler, on the request's context, and is not a task in the
+a `CommentsService` handler, on the request's context, and is not a task in the
 group: an unreachable repository fails those RPCs and nothing else, and no
 readiness entry reports it.
 
@@ -776,7 +776,7 @@ to accumulate a streak, and schema changes happen a few times a month.
 
 Settings documents, inbox messages and comment bodies are validated against
 [revisor](https://github.com/ttab/revisor) constraint sets stored in Postgres
-and managed at runtime through the `Configuration` service. Tables
+and managed at runtime through the `ConfigurationService`. Tables
 (`schema/003_config_generations.sql`):
 
 | Table | Holds |
@@ -833,16 +833,20 @@ service never seeds itself.
 
 ## RPC APIs
 
-Every RPC of the four services defined in `github.com/ttab/elephant-api/user`
-is served on two paths from the same handler:
+Every RPC of the two services defined in `github.com/ttab/elephant-api/user`,
+`Settings` and `Messages`, is served on two paths from the same handler:
 
 - Twirp: `POST /twirp/elephant.user.<Service>/<Method>`, protobuf or JSON.
 - Connect: `POST /elephant.user.<Service>/<Method>`, protobuf or JSON, and
   gRPC over HTTP/2 on the same path. Adapters in
   `elephant-api/user/userconnect`.
 
-The two services defined in `github.com/ttab/elephant-api/elephant/user/v1`
+The four services defined in `github.com/ttab/elephant-api/elephant/user/v1`
 are Connect only, with no Twirp mount:
+`POST /elephant.user.v1.CommentsService/<Method>`
+(`internal/comments_service.go`; see [Comments](#comments)),
+`POST /elephant.user.v1.ConfigurationService/<Method>`
+(`internal/config_service.go`),
 `POST /elephant.user.v1.NotificationsService/<Method>`
 (`internal/notifications_service.go`, and `internal/notifications_stream.go`
 for the server stream `Stream`; see
@@ -860,9 +864,9 @@ its scope explicitly — an identified caller without the scope gets
 |---|---|---|
 | `Settings` | `GetDocument`, `ListDocuments`, `UpdateDocument`, `DeleteDocument`, `GetProperties`, `SetProperties`, `DeleteProperties`, `PollEventLog` | `user`; writing a document owned by an org or unit also needs `doc_admin` and membership |
 | `Messages` | `PushMessage`, `PollMessages` | `user` |
-| `Comments` | `CreateComment`, `UpdateComment`, `DeleteComment`, `GetThread`, `ListThreads`, `ResolveThread`, `ReopenThread`, `ListMentions` | `user` and a document permission (below); `doc_admin` to delete others' comments |
-| `Configuration` | `RegisterConfigGeneration`, `ActivateConfigGeneration`, `UpdateDeprecation` | `schema_admin` |
-| `Configuration` | `GetActiveConfigGeneration`, `ListConfigGenerations`, `GetSchema`, `GetDeprecations` | `schema_admin` or `schema_read` |
+| `CommentsService` | `CreateComment`, `UpdateComment`, `DeleteComment`, `GetThread`, `ListThreads`, `ResolveThread`, `ReopenThread`, `ListMentions` | `user` and a document permission (below); `doc_admin` to delete others' comments |
+| `ConfigurationService` | `RegisterConfigGeneration`, `ActivateConfigGeneration`, `UpdateDeprecation` | `schema_admin` |
+| `ConfigurationService` | `GetActiveConfigGeneration`, `ListConfigGenerations`, `GetSchema`, `GetDeprecations` | `schema_admin` or `schema_read` |
 | `NotificationsService` | `Subscribe`, `Unsubscribe`, `ListSubscriptions`, `ListNotifications`, `Stream` | `user`; another user's subscriptions need more (below) |
 | `NotificationsService` | `Ingest` | `user_notify`, and no other scope will do |
 | `InboxService` | `SendMessage`, `GetMessage`, `ListMessages`, `SetReadState`, `HideMessage` | `user`; `SendMessage` to a unit or org also `doc_admin` + membership |
@@ -889,7 +893,7 @@ an ACL change reaches this service within that window. A failed lookup is not
 cached. With `REPOSITORY_ENDPOINT` empty the lookup is replaced by one that
 grants nothing.
 
-The `Comments` RPCs need the `user` scope and then the permission below on
+The `CommentsService` RPCs need the `user` scope and then the permission below on
 the document the thread is on:
 
 | RPC | Document permission | Also |
@@ -988,8 +992,9 @@ key that already has it.
 - `not_found`: a document the repository does not know, for another user's
   subscriptions.
 
-The two stacks answer the same call differently on the wire, and the
-differences are pinned by the goldens in `testdata/TestDualStackBodies/`:
+The two stacks answer the same call to `Settings` or `Messages` differently
+on the wire, and the differences are pinned by the goldens in
+`testdata/TestDualStackBodies/`:
 
 - JSON field names: Twirp spells them as in the proto (`schema_version`),
   Connect in protojson's lowerCamelCase (`schemaVersion`). Both accept either
