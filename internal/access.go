@@ -75,3 +75,10 @@ func isFeedKey(key string) bool {
 		hasURIPrefix(key, unitURIPrefix) ||
 		hasURIPrefix(key, orgURIPrefix)
 }
+
+// isGroupRecipient reports whether a recipient is a unit or an org uri;
+// every other feed key is a user.
+func isGroupRecipient(recipient string) bool {
+	return hasURIPrefix(recipient, unitURIPrefix) ||
+		hasURIPrefix(recipient, orgURIPrefix)
+}

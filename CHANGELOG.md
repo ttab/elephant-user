@@ -30,7 +30,10 @@ gone. The inbox had no callers. See
 (`SCHEMA_USAGE_INBOX`, same number), and the seed schema
 `se.ecms.user.messages` is now `se.ecms.user.inbox`. Registered generations
 keep working through migration 010. A new environment registers
-`se.ecms.user.inbox@v1.0.0` with `SCHEMA_USAGE_INBOX`; see
+`se.ecms.user.inbox@v1.0.0` with `SCHEMA_USAGE_INBOX`. The new seed requires
+the payload `uri` to be `core://inbox-message/<uuid>`, and an existing
+environment adopts that rule when it registers and activates a generation
+carrying `se.ecms.user.inbox`; see
 [Bootstrap order](docs/ops.md#bootstrap-order--read-this-before-starting-a-new-environment).
 
 **Migrations:**
@@ -52,10 +55,6 @@ Changes:
   `.unread` and `.hidden` under the caller's own subject. A write that
   changes nothing, a retried send included, writes no row. See
   [Inbox messages](docs/architecture.md#inbox-messages).
-- The seed inbox schema, `se.ecms.user.inbox`, requires the payload `uri` to
-  be `core://inbox-message/<uuid>`, the fleet's `<namespace>://<type>/<id>`
-  convention with the message uuid as the one id segment, instead of
-  `message://inbox/...`.
 - Dependency upgrades: elephant-api to v0.34.0,
   eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
   libraries.

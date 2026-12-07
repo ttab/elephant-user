@@ -287,7 +287,7 @@ func TestConcurrentPropertyWrites(t *testing.T) {
 	wg.Wait()
 }
 
-// TestConcurrentInboxPushes verifies the two properties the shared-row
+// TestConcurrentInboxSends verifies the two properties the shared-row
 // inbox needs under contention. Sends to several recipients get ids from
 // one commit-ordered counter, so whatever a reader whose owners span all
 // of them lists at any moment is every id from the newest down, with no
@@ -296,7 +296,7 @@ func TestConcurrentPropertyWrites(t *testing.T) {
 // that one id. Every stored send also writes one received feed row under
 // its recipient's key, taking the key's sequence row after the counter;
 // the retries that store nothing write nothing.
-func TestConcurrentInboxPushes(t *testing.T) {
+func TestConcurrentInboxSends(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
 
@@ -305,7 +305,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		"core://org/acme", "core://user/someone",
 	}
 
-	const pushes = 32
+	const sends = 32
 
 	payloadFor := func(id string, title string) ([]byte, uuid.UUID) {
 		t.Helper()
@@ -340,7 +340,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 	tailWG.Go(func() {
 		deadline := time.Now().Add(30 * time.Second)
 
-		for len(seen) < pushes && time.Now().Before(deadline) {
+		for len(seen) < sends && time.Now().Before(deadline) {
 			msgs, err := eu.Store.ListInboxMessages(ctx, reader, 0, 500)
 			if err != nil {
 				tailErr = err
@@ -374,10 +374,10 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		start = make(chan struct{})
 		wg    sync.WaitGroup
 		mu    sync.Mutex
-		got   = make(map[int64]bool, pushes)
+		got   = make(map[int64]bool, sends)
 	)
 
-	for i := range pushes {
+	for i := range sends {
 		payload, docUUID := payloadFor(fmt.Sprintf("%012d", i), fmt.Sprintf("Message %d", i))
 		recipient := recipients[i%len(recipients)]
 
@@ -392,7 +392,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 				Payload:   payload,
 			})
 			if err != nil {
-				t.Errorf("push %d: %v", i, err)
+				t.Errorf("send %d: %v", i, err)
 
 				return
 			}
@@ -413,8 +413,8 @@ func TestConcurrentInboxPushes(t *testing.T) {
 
 	test.Mustf(t, tailErr, "list inbox messages")
 
-	test.Equalf(t, pushes, len(got), "every send got its own id")
-	test.Equalf(t, pushes, len(seen), "the reader saw every message")
+	test.Equalf(t, sends, len(got), "every send got its own id")
+	test.Equalf(t, sends, len(seen), "the reader saw every message")
 
 	for i := 1; i < len(seen); i++ {
 		if seen[i] <= seen[i-1] {
@@ -429,8 +429,8 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		}
 	}
 
-	// The same document pushed concurrently to one recipient is stored
-	// once; every push is answered with that id.
+	// The same document sent concurrently to one recipient is stored
+	// once; every send is answered with that id.
 	const same = 8
 
 	payload, docUUID := payloadFor("ffffffffffff", "Same message")
@@ -452,7 +452,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 				Payload:   payload,
 			})
 			if err != nil {
-				t.Errorf("same push %d: %v", i, err)
+				t.Errorf("same send %d: %v", i, err)
 
 				return
 			}
@@ -476,12 +476,12 @@ func TestConcurrentInboxPushes(t *testing.T) {
 			first = id
 		}
 
-		test.Equalf(t, first, id, "every concurrent push of one document answers the same id")
+		test.Equalf(t, first, id, "every concurrent send of one document answers the same id")
 	}
 
 	one := internal.InboxReader{Owners: []string{"core://unit/one"}, Subject: "core://user/reader"}
 
-	msgs, err := eu.Store.ListInboxMessages(ctx, one, 0, pushes+same)
+	msgs, err := eu.Store.ListInboxMessages(ctx, one, 0, sends+same)
 	test.Mustf(t, err, "list the unit's messages")
 
 	var stored int
@@ -497,7 +497,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 	// One received row per stored message under its recipient's key,
 	// with dense ids: the concurrent same-document sends add one.
 	for i, recipient := range recipients {
-		want := pushes / len(recipients)
+		want := sends / len(recipients)
 		if i == 0 {
 			want++
 		}

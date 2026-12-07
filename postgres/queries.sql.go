@@ -2035,9 +2035,9 @@ type SetInboxReadStateParams struct {
 	Updated   pgtype.Timestamptz
 }
 
-// Returns the message id only when the state changed. Unread is what a
-// message without a state row already is, so that inserts nothing, and a
-// message the subject hid takes no read state.
+// Returns a row only when the state changed. The hidden guard covers a
+// reader racing their own hide; the store answers not_found for a hidden
+// message before this runs.
 func (q *Queries) SetInboxReadState(ctx context.Context, arg SetInboxReadStateParams) (int64, error) {
 	row := q.db.QueryRow(ctx, setInboxReadState,
 		arg.MessageID,

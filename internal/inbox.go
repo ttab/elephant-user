@@ -14,18 +14,15 @@ var ErrInboxMessageConflict = errors.New(
 	"a different message with that uuid already exists for the recipient")
 
 // ErrInboxMessageNotFound is returned when no inbox message with the given
-// id is addressed to any of the reader's owners.
+// id is addressed to any of the reader's owners, or that the reader hid.
 var ErrInboxMessageNotFound = errors.New("inbox message not found")
 
 // InboxDocumentType is the document type of an inbox message, the
 // document type of every inbox feed row.
 const InboxDocumentType = "core/inbox-message"
 
-// Kinds of the feed rows inbox writes produce. A send writes received under
-// the recipient's key; a read-state change or a hide writes read, unread or
-// hidden under the reader's own subject. Each is about the message uuid,
-// with no refs and the message id in its meta under InboxEventMetaID, and
-// is written only when the write changed something.
+// Kinds of the feed rows inbox writes produce: received under the
+// recipient's key, read, unread and hidden under the reader's subject.
 const (
 	InboxEventKindReceived = "se.ecms.user.inbox.received"
 	InboxEventKindRead     = "se.ecms.user.inbox.read"

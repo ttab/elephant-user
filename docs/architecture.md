@@ -186,13 +186,13 @@ delivered. Two mechanisms, same principle:
   id order too.
 - **Inbox message ids** come from the same counter table, row `inbox`
   (`schema/005_inbox_broadcast.sql`): one commit-ordered id space across every
-  recipient. Nothing tails them any more; an id names its message in the
+  recipient. Nothing tails them; an id names its message in the
   `InboxService` RPCs and is the page key of `ListMessages`, and commit
   order is what keeps the paging honest: a
   message committed after a client has read a page always has a higher id
   than anything on it, so it shows on top of the next list from the newest
   and never inside a range already paged through. The send takes the counter
-  first and the recipient's feed sequence row last, with no data row between,
+  first and the recipient's feed sequence row last, and it locks no data row,
   so the tail-of-transaction rule below does not apply to the counter; see
   [Inbox messages](#inbox-messages).
 - **Comments have no sequence id.** Threads and comments are keyed by
@@ -265,7 +265,8 @@ The inbox is served by `elephant.user.v1.InboxService`, Connect only
 (`internal/inbox_service.go`, `internal/inbox_store.go`). A message's handle
 is its `id`, the one a send answers and a list carries: `GetMessage`,
 `SetReadState` and `HideMessage` take an `id` and act on that one message,
-and a missing or negative one is `invalid_argument` naming `id`. The payload
+and an `id` of 0 is `invalid_argument` (`id is required`) and a negative
+one `invalid_argument` (`id cannot be negative`), both naming `id`. The payload
 document's uuid has two jobs only, the idempotency key of a send and the
 document the message is about. There is no poll: a client lists on start
 and follows the inbox on `NotificationsService.Stream`, through the feed
@@ -314,7 +315,8 @@ already is, so that creates none. A hidden message is gone for the caller:
 it again changes nothing and answers ok. All three answer `not_found` for a
 message not addressed to one of the caller's owners, so an id in somebody
 else's inbox is indistinguishable from a missing one. The six-month cleaner
-deletes the message rows and the state rows cascade.
+deletes the message rows and the state rows cascade; a state write that
+loses a race with that sweep answers `not_found`.
 
 A document sent to two of a caller's owners, say their unit and themselves,
 is two messages with two ids, each with the caller's own read state: a list
@@ -331,9 +333,7 @@ as actor; the sender is not left out, so a send to their own key or to one
 of their units reaches them like any reader. `SetReadState` writes
 `se.ecms.user.inbox.read` or `se.ecms.user.inbox.unread` and `HideMessage`
 writes `se.ecms.user.inbox.hidden`, under the caller's own subject with the
-caller as actor, so the reader's other tabs follow along. A document sent to
-two of the reader's owners is two messages, so it is two `received` rows,
-and marking each read is two `read` rows, each with its own id. Nothing is
+caller as actor, so the reader's other tabs follow along. Nothing is
 written when nothing changed: a retried send that stored nothing, a read
 state the message already has (unread being what a message with no state
 row already is) or a hide of what is hidden; the state queries return the

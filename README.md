@@ -18,7 +18,8 @@ Everything lives in Postgres. Four services, `Settings`, `Messages`,
 more in the versioned package, `NotificationsService` and `InboxService`, are
 Connect only. Every RPC needs the `user` scope except that `Ingest` takes
 `user_notify` and nothing else, writes to a shared document or a unit or org
-inbox also need `doc_admin`, and config generations need `schema_admin`.
+inbox also need `doc_admin`, and config generations need `schema_admin` and
+their reads `schema_read` or `schema_admin`.
 
 Three things make it more than a CRUD service. Changes to settings documents
 and properties are written to an eventlog that clients tail with
@@ -26,7 +27,8 @@ long-polling `PollEventLog` to keep open tabs in sync, and the notification
 feed is a log per user, unit and org: users subscribe to documents, broadly
 or narrowed by kind, ref or document-only, producers record events with
 `Ingest`, comment writes record their own for the matching subscribers and
-the mentioned users, and a client receives its rows on one long-lived
+the mentioned users, inbox writes record theirs for the recipient or the
+reader, and a client receives its rows on one long-lived
 `Stream` (see [The notification feed](docs/architecture.md#the-notification-feed)).
 Validation schemas are not baked in: they live in Postgres as **config
 generations**, are managed through the `Configuration` API, and every

@@ -57,7 +57,10 @@ to the one the document already carries.
   sync is the `read`, `unread` and `hidden` feed rows. A message is
   addressed by its id rather than its payload uuid, so a reader in two
   recipients of one document has two messages with separate read state, as
-  the first consequence above already allows. The shared-row model, the
+  the first consequence above already allows. Nothing tails the counter's
+  ids any more: they are the message's handle and the page key of
+  `ListMessages`. `InboxMessage.updated` no longer exists on the v1
+  service. The shared-row model, the
   per-reader state and the counter as the first lock are unchanged. See the
   Inbox messages section of
   [`../architecture.md`](../architecture.md#inbox-messages).

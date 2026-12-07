@@ -212,7 +212,7 @@ func TestInboxFeed(t *testing.T) {
 		expectNone(t, "hidden again")
 	})
 
-	t.Run("two entries for one document", func(t *testing.T) {
+	t.Run("two messages for one document", func(t *testing.T) {
 		toDesk := send(t, senderCtx, desk, sharedUUID)
 		toReader := send(t, senderCtx, reader, sharedUUID)
 
@@ -227,18 +227,18 @@ func TestInboxFeed(t *testing.T) {
 		expectRow(t, rows[1], reader, internal.InboxEventKindReceived,
 			toReader, sharedUUID, sender)
 
-		// Each entry has its own read state, so each read is a row
+		// Each message has its own read state, so each read is a row
 		// of its own.
 		setRead(t, toReader, true)
-		expectRow(t, expectOne(t, "read of the reader's entry"), reader,
+		expectRow(t, expectOne(t, "read of the reader's message"), reader,
 			internal.InboxEventKindRead, toReader, sharedUUID, reader)
 
 		setRead(t, toDesk, true)
-		expectRow(t, expectOne(t, "read of the unit's entry"), reader,
+		expectRow(t, expectOne(t, "read of the unit's message"), reader,
 			internal.InboxEventKindRead, toDesk, sharedUUID, reader)
 
 		hide(t, toReader)
-		expectRow(t, expectOne(t, "hide of the reader's entry"), reader,
+		expectRow(t, expectOne(t, "hide of the reader's message"), reader,
 			internal.InboxEventKindHidden, toReader, sharedUUID, reader)
 	})
 
