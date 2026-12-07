@@ -954,10 +954,13 @@ broad subscription, and `items`, `SubscriptionSelector`s naming the same
 four fields and validated like subscribe items, which remove exactly the
 tuples they name; one of the two is required, and with both the union is
 removed in one transaction. `ListNotifications` takes `limit` 0 as 50 and caps it
-at 200, and pages on `created` alone: the next page is the rows created
-strictly before the last row's `created`, so a page that ends inside a group
-of rows sharing one timestamp, one event under several of the caller's keys,
-skips the rest of the group. The stream is what replays exactly. `Ingest`
+at 200. It orders rows by `created`, then key, then id, all descending, and
+the next page is the rows that sort strictly before the `before`,
+`before_key` and `before_id` a client passes from the last row it got, so a
+page that ends inside a group of rows sharing one timestamp, one event under
+several of the caller's keys, is followed by the rest of the group. `before`
+alone is the rows created strictly before that time. Each key's rows are read
+from `notification_key_created_idx` and merged. `Ingest`
 without `recipient` writes a row under every subject with a live subscription
 matching the event, and nothing when there is none; with one it writes under that key only. An
 empty `actor` is the caller. A repeated `event_uuid` writes nothing new under a
@@ -972,7 +975,9 @@ key that already has it.
   (`items.N.doc_only`); a `user` that is not a `core://user/`,
   `core://application/` or `keycloak://user/` uri with an id; a
   `ttl_seconds` that is not positive; an `until` that is malformed or not in
-  the future; a negative `limit`; a malformed `before`; a missing `kind`, or one
+  the future; a negative `limit`; a malformed `before`; a `before_key`
+  without `before`, or one that is not a user, unit or org uri; a
+  `before_id` without `before_key`, or a negative one; a missing `kind`, or one
   that is not reverse domain notation; a `recipient` that is not a user uri in
   one of those three forms, a `core://unit/` or a `core://org/` uri; a ref
   without `rel`; a ref with the nil uuid (`refs.N.uuid`), which refers to

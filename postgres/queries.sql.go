@@ -1761,13 +1761,21 @@ func (q *Queries) ListNotificationsAfterID(ctx context.Context, arg ListNotifica
 }
 
 const listNotificationsBefore = `-- name: ListNotificationsBefore :many
-SELECT key, id, kind, document_uuid, document_type, refs, actor,
-       event_uuid, created, meta
-FROM notification
-WHERE key = ANY($1::text[])
-      AND created <= $2
-      AND (created, key, id) < ($2, $3::text, $4::bigint)
-ORDER BY created DESC, key DESC, id DESC
+SELECT n.key, n.id, n.kind, n.document_uuid, n.document_type, n.refs,
+       n.actor, n.event_uuid, n.created, n.meta
+FROM (SELECT DISTINCT unnest($1::text[]) AS key) AS k
+CROSS JOIN LATERAL (
+     SELECT t.key, t.id, t.kind, t.document_uuid, t.document_type, t.refs,
+            t.actor, t.event_uuid, t.created, t.meta
+     FROM notification AS t
+     WHERE t.key = k.key
+           AND t.created <= $2
+           AND (t.created, t.key, t.id)
+               < ($2, $3::text, $4::bigint)
+     ORDER BY t.created DESC, t.id DESC
+     LIMIT $5::bigint
+) AS n
+ORDER BY n.created DESC, n.key DESC, n.id DESC
 LIMIT $5::bigint
 `
 
@@ -1779,6 +1787,8 @@ type ListNotificationsBeforeParams struct {
 	Limit     int64
 }
 
+// Per key from notification_key_created_idx, then merged; an empty
+// before_key with a zero before_id sorts below every row at before.
 func (q *Queries) ListNotificationsBefore(ctx context.Context, arg ListNotificationsBeforeParams) ([]Notification, error) {
 	rows, err := q.db.Query(ctx, listNotificationsBefore,
 		arg.Keys,

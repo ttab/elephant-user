@@ -55,6 +55,10 @@ Changes:
   `.unread` and `.hidden` under the caller's own subject. A write that
   changes nothing, a retried send included, writes no row. See
   [Inbox messages](docs/architecture.md#inbox-messages).
+- `ListNotifications` pages exactly with the new `before_key` and `before_id`
+  fields, passed with `before` from the last row of the previous page; a page
+  could previously skip rows sharing a timestamp. `before` alone keeps its
+  meaning.
 - Dependency upgrades: elephant-api to v0.34.0,
   eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
   libraries.

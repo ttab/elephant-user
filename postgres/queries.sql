@@ -490,13 +490,23 @@ ORDER BY id ASC
 LIMIT sqlc.arg('limit')::bigint;
 
 -- name: ListNotificationsBefore :many
-SELECT key, id, kind, document_uuid, document_type, refs, actor,
-       event_uuid, created, meta
-FROM notification
-WHERE key = ANY(@keys::text[])
-      AND created <= @before
-      AND (created, key, id) < (@before, @before_key::text, @before_id::bigint)
-ORDER BY created DESC, key DESC, id DESC
+-- Per key from notification_key_created_idx, then merged; an empty
+-- before_key with a zero before_id sorts below every row at before.
+SELECT n.key, n.id, n.kind, n.document_uuid, n.document_type, n.refs,
+       n.actor, n.event_uuid, n.created, n.meta
+FROM (SELECT DISTINCT unnest(@keys::text[]) AS key) AS k
+CROSS JOIN LATERAL (
+     SELECT t.key, t.id, t.kind, t.document_uuid, t.document_type, t.refs,
+            t.actor, t.event_uuid, t.created, t.meta
+     FROM notification AS t
+     WHERE t.key = k.key
+           AND t.created <= @before
+           AND (t.created, t.key, t.id)
+               < (@before, @before_key::text, @before_id::bigint)
+     ORDER BY t.created DESC, t.id DESC
+     LIMIT sqlc.arg('limit')::bigint
+) AS n
+ORDER BY n.created DESC, n.key DESC, n.id DESC
 LIMIT sqlc.arg('limit')::bigint;
 
 -- name: ListNotifiedKeys :many
