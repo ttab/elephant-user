@@ -1787,11 +1787,8 @@ type ListNotificationsBeforeParams struct {
 	Limit     int64
 }
 
-// Each key's newest rows come from notification_key_created_idx, then the
-// union is ordered and cut; a key = ANY(...) over the whole table would walk
-// the global created index instead. The position is compared as a row, so
-// an empty before_key with a zero before_id is the rows created strictly
-// before before: no key sorts below the empty string.
+// Per key from notification_key_created_idx, then merged; an empty
+// before_key with a zero before_id sorts below every row at before.
 func (q *Queries) ListNotificationsBefore(ctx context.Context, arg ListNotificationsBeforeParams) ([]Notification, error) {
 	rows, err := q.db.Query(ctx, listNotificationsBefore,
 		arg.Keys,

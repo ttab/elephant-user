@@ -451,13 +451,8 @@ func (s *NotificationsService) ListSubscriptions(
 // ListNotifications implements [userv1connect.NotificationsServiceHandler].
 // The caller's keys are its subject, its org and every unit in its token.
 //
-// Rows are ordered by created, key and id, newest first, and a page holds
-// the rows that sort strictly before (before, before_key, before_id): a
-// client passes the last row's three values and gets the next page, also
-// when that row shares its created time with rows under other keys. before
-// alone, with an empty key and a zero id, is the rows created strictly
-// before that time, since no row has a key that sorts before the empty
-// string.
+// Pages on (created, key, id), newest first; the position rule is on
+// ListNotificationsBefore.
 func (s *NotificationsService) ListNotifications(
 	ctx context.Context, req *connect.Request[userv1.ListNotificationsRequest],
 ) (*connect.Response[userv1.ListNotificationsResponse], error) {

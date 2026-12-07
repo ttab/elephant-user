@@ -58,7 +58,7 @@ Changes:
 - `ListNotifications` pages exactly with the new `before_key` and `before_id`
   fields, passed with `before` from the last row of the previous page; a page
   could previously skip rows sharing a timestamp. `before` alone keeps its
-  meaning. Each key's rows are now read from the per-key index.
+  meaning.
 - Dependency upgrades: elephant-api to v0.34.0,
   eltest to v0.6.0, mage to v0.17.1, and the OpenTelemetry and Docker client
   libraries.

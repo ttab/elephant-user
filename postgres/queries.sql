@@ -490,11 +490,8 @@ ORDER BY id ASC
 LIMIT sqlc.arg('limit')::bigint;
 
 -- name: ListNotificationsBefore :many
--- Each key's newest rows come from notification_key_created_idx, then the
--- union is ordered and cut; a key = ANY(...) over the whole table would walk
--- the global created index instead. The position is compared as a row, so
--- an empty before_key with a zero before_id is the rows created strictly
--- before before: no key sorts below the empty string.
+-- Per key from notification_key_created_idx, then merged; an empty
+-- before_key with a zero before_id sorts below every row at before.
 SELECT n.key, n.id, n.kind, n.document_uuid, n.document_type, n.refs,
        n.actor, n.event_uuid, n.created, n.meta
 FROM (SELECT DISTINCT unnest(@keys::text[]) AS key) AS k
