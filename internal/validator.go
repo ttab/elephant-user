@@ -20,8 +20,8 @@ const (
 	LogKeyEntityRef        = "entity_ref"
 )
 
-//go:embed se.ecms.user.messages.json
-var schemaMessages []byte
+//go:embed se.ecms.user.inbox.json
+var schemaInbox []byte
 
 //go:embed se.ecms.user.settings.json
 var schemaSettings []byte
@@ -40,10 +40,10 @@ func EmbeddedConfigSchemas() []ConfigSchema {
 			Usage:   postgres.SchemaUsageSettings,
 		},
 		{
-			Name:    "se.ecms.user.messages",
+			Name:    "se.ecms.user.inbox",
 			Version: "v1.0.0",
-			Spec:    schemaMessages,
-			Usage:   postgres.SchemaUsageMessages,
+			Spec:    schemaInbox,
+			Usage:   postgres.SchemaUsageInbox,
 		},
 		{
 			Name:    "se.ecms.user.comments",

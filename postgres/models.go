@@ -100,7 +100,7 @@ type SchemaUsage string
 
 const (
 	SchemaUsageSettings SchemaUsage = "settings"
-	SchemaUsageMessages SchemaUsage = "messages"
+	SchemaUsageInbox    SchemaUsage = "inbox"
 	SchemaUsageComments SchemaUsage = "comments"
 )
 

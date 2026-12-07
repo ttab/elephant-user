@@ -287,11 +287,12 @@ func TestConcurrentPropertyWrites(t *testing.T) {
 }
 
 // TestConcurrentInboxPushes verifies the two properties the shared-row
-// inbox needs under contention. Pushes to several recipients get ids from
-// one counter, so a reader whose owners span all of them lists every
-// message in strictly increasing id order with none missing; and
-// concurrent pushes of the same document to the same recipient store it
-// once and all answer with that one id.
+// inbox needs under contention. Sends to several recipients get ids from
+// one commit-ordered counter, so whatever a reader whose owners span all
+// of them lists at any moment is every id from the newest down, with no
+// hole a slower send could commit into later; and concurrent sends of the
+// same document to the same recipient store it once and all answer with
+// that one id.
 func TestConcurrentInboxPushes(t *testing.T) {
 	eu := startElephantUser(t)
 	ctx := t.Context()
@@ -318,16 +319,17 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		return payload, docUUID
 	}
 
-	// A reader spanning every recipient tails with "id > after_id" WHILE
-	// the pushes run. With commit-ordered ids it cannot skip a message; with
-	// a sequence or identity column a slow push could commit a lower id
-	// after the cursor had moved past it. Listing only after the pushes
-	// would prove nothing, since ORDER BY id hides the race.
+	// A reader spanning every recipient lists the whole inbox WHILE the
+	// sends run. With commit-ordered, gapless ids every snapshot is a
+	// contiguous run from the newest id down to 1, so a page boundary a
+	// client has passed never gets a message committed behind it; with a
+	// sequence or identity column a slow send could commit a lower id
+	// after a higher one was visible. Listing only after the sends would
+	// prove nothing, since ORDER BY id hides the race.
 	reader := internal.InboxReader{Owners: recipients, Subject: "core://user/reader"}
 
 	var (
 		seen    []int64
-		afterID int64
 		tailErr error
 		tailWG  sync.WaitGroup
 	)
@@ -336,19 +338,30 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		deadline := time.Now().Add(30 * time.Second)
 
 		for len(seen) < pushes && time.Now().Before(deadline) {
-			msgs, err := eu.Store.ListInboxMessagesAfterID(ctx, reader, afterID, 500)
+			msgs, err := eu.Store.ListInboxMessages(ctx, reader, 0, 500)
 			if err != nil {
 				tailErr = err
 
 				return
 			}
 
-			for _, m := range msgs {
-				seen = append(seen, m.ID)
-				afterID = m.ID
+			for i, m := range msgs {
+				if m.ID != int64(len(msgs)-i) {
+					tailErr = fmt.Errorf(
+						"snapshot of %d messages has id %d at index %d",
+						len(msgs), m.ID, i)
+
+					return
+				}
 			}
 
-			if len(msgs) == 0 {
+			if len(msgs) > len(seen) {
+				seen = make([]int64, len(msgs))
+
+				for i, m := range msgs {
+					seen[len(msgs)-1-i] = m.ID
+				}
+			} else {
 				time.Sleep(time.Millisecond)
 			}
 		}
@@ -368,7 +381,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		wg.Go(func() {
 			<-start
 
-			id, err := eu.Store.InsertInboxMessage(ctx, internal.InboxMessage{
+			id, err := eu.Store.SendInboxMessage(ctx, internal.InboxMessage{
 				UUID:      docUUID,
 				Recipient: recipient,
 				Created:   time.Now(),
@@ -395,10 +408,10 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		return
 	}
 
-	test.Mustf(t, tailErr, "tail inbox messages")
+	test.Mustf(t, tailErr, "list inbox messages")
 
-	test.Equalf(t, pushes, len(got), "every push got its own id")
-	test.Equalf(t, pushes, len(seen), "the tailer saw every message")
+	test.Equalf(t, pushes, len(got), "every send got its own id")
+	test.Equalf(t, pushes, len(seen), "the reader saw every message")
 
 	for i := 1; i < len(seen); i++ {
 		if seen[i] <= seen[i-1] {
@@ -409,7 +422,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 
 	for _, id := range seen {
 		if !got[id] {
-			t.Fatalf("tailed id %d was not returned by any push", id)
+			t.Fatalf("listed id %d was not returned by any send", id)
 		}
 	}
 
@@ -428,7 +441,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 		wg.Go(func() {
 			<-start2
 
-			id, err := eu.Store.InsertInboxMessage(ctx, internal.InboxMessage{
+			id, err := eu.Store.SendInboxMessage(ctx, internal.InboxMessage{
 				UUID:      docUUID,
 				Recipient: "core://unit/one",
 				Created:   time.Now(),
@@ -465,7 +478,7 @@ func TestConcurrentInboxPushes(t *testing.T) {
 
 	one := internal.InboxReader{Owners: []string{"core://unit/one"}, Subject: "core://user/reader"}
 
-	msgs, err := eu.Store.ListInboxMessagesAfterID(ctx, one, 0, pushes+same)
+	msgs, err := eu.Store.ListInboxMessages(ctx, one, 0, pushes+same)
 	test.Mustf(t, err, "list the unit's messages")
 
 	var stored int

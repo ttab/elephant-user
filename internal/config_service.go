@@ -442,8 +442,8 @@ func schemaUsageFromRPC(usage user.SchemaUsage) (postgres.SchemaUsage, error) {
 	switch usage {
 	case user.SchemaUsage_SCHEMA_USAGE_SETTINGS:
 		return postgres.SchemaUsageSettings, nil
-	case user.SchemaUsage_SCHEMA_USAGE_MESSAGES:
-		return postgres.SchemaUsageMessages, nil
+	case user.SchemaUsage_SCHEMA_USAGE_INBOX:
+		return postgres.SchemaUsageInbox, nil
 	case user.SchemaUsage_SCHEMA_USAGE_COMMENTS:
 		return postgres.SchemaUsageComments, nil
 	case user.SchemaUsage_SCHEMA_USAGE_UNSPECIFIED,
@@ -452,7 +452,7 @@ func schemaUsageFromRPC(usage user.SchemaUsage) (postgres.SchemaUsage, error) {
 		return "", fmt.Errorf(
 			"usage must be one of %q, %q or %q",
 			user.SchemaUsage_SCHEMA_USAGE_SETTINGS,
-			user.SchemaUsage_SCHEMA_USAGE_MESSAGES,
+			user.SchemaUsage_SCHEMA_USAGE_INBOX,
 			user.SchemaUsage_SCHEMA_USAGE_COMMENTS)
 	default:
 		return "", fmt.Errorf("unknown usage %d", usage)
@@ -463,8 +463,8 @@ func schemaUsageToRPC(usage postgres.SchemaUsage) user.SchemaUsage {
 	switch usage {
 	case postgres.SchemaUsageSettings:
 		return user.SchemaUsage_SCHEMA_USAGE_SETTINGS
-	case postgres.SchemaUsageMessages:
-		return user.SchemaUsage_SCHEMA_USAGE_MESSAGES
+	case postgres.SchemaUsageInbox:
+		return user.SchemaUsage_SCHEMA_USAGE_INBOX
 	case postgres.SchemaUsageComments:
 		return user.SchemaUsage_SCHEMA_USAGE_COMMENTS
 	default:

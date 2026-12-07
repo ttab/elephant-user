@@ -23,7 +23,6 @@ import (
 const (
 	twirpPrefix   = "/twirp"
 	settingsPath  = "/elephant.user.Settings/"
-	messagesPath  = "/elephant.user.Messages/"
 	configPath    = "/elephant.user.Configuration/"
 	commentsPath  = "/elephant.user.Comments/"
 	jsonMediaType = "application/json"
@@ -173,40 +172,6 @@ func TestDualStackBodies(t *testing.T) {
 	test.AgainstGolden(t, regenerate, connectMeta,
 		filepath.Join(dataDir, "required-argument-connect.json"))
 
-	// A push answers with the stored message's id, an int64 that protojson
-	// renders as a string on both stacks; the same uuid with a different
-	// payload is already_exists.
-	inboxBody := `{"recipient":"core://user/tester","payload":{"uuid":` +
-		`"3b482036-39fb-584d-8477-000000000099","type":"core/inbox-message",` +
-		`"uri":"message://inbox/dual","title":"Dual stack"}}`
-	inboxEdited := `{"recipient":"core://user/tester","payload":{"uuid":` +
-		`"3b482036-39fb-584d-8477-000000000099","type":"core/inbox-message",` +
-		`"uri":"message://inbox/dual","title":"Dual stack, edited"}}`
-
-	twirpPush := eu.postJSON(t, token,
-		twirpPrefix+messagesPath+"PushInboxMessage", inboxBody, nil)
-
-	test.AgainstGolden(t, regenerate, twirpPush,
-		filepath.Join(dataDir, "push-inbox-message-twirp.json"))
-
-	connectPush := eu.postJSON(t, token,
-		messagesPath+"PushInboxMessage", inboxBody, nil)
-
-	test.AgainstGolden(t, regenerate, connectPush,
-		filepath.Join(dataDir, "push-inbox-message-connect.json"))
-
-	twirpExists := eu.postJSON(t, token,
-		twirpPrefix+messagesPath+"PushInboxMessage", inboxEdited, nil)
-
-	test.AgainstGolden(t, regenerate, twirpExists,
-		filepath.Join(dataDir, "already-exists-twirp.json"))
-
-	connectExists := eu.postJSON(t, token,
-		messagesPath+"PushInboxMessage", inboxEdited, nil)
-
-	test.AgainstGolden(t, regenerate, connectExists,
-		filepath.Join(dataDir, "already-exists-connect.json"))
-
 	// A comment answers with the comment and its thread; the second call
 	// is an idempotent repeat of the first and gets the same answer. The
 	// thread read carries the comments.
@@ -312,10 +277,10 @@ func TestDualStackErrorParity(t *testing.T) {
 	})
 
 	t.Run("invalid argument", func(t *testing.T) {
-		req := &user.DeleteInboxMessageRequest{Id: 0}
+		req := &user.GetThreadRequest{Uuid: "not-a-uuid"}
 
-		_, twirpErr := twirpClients.Messages.DeleteInboxMessage(userCtx, req)
-		_, connectErr := connectClients.Messages.DeleteInboxMessage(userCtx, req)
+		_, twirpErr := twirpClients.Comments.GetThread(userCtx, req)
+		_, connectErr := connectClients.Comments.GetThread(userCtx, req)
 
 		check(t, connect.CodeInvalidArgument, twirpErr, connectErr)
 	})
@@ -333,33 +298,22 @@ func TestDualStackErrorParity(t *testing.T) {
 		check(t, connect.CodeNotFound, twirpErr, connectErr)
 	})
 
-	t.Run("inbox not found", func(t *testing.T) {
-		req := &user.UpdateInboxMessageRequest{Id: 999999, IsRead: true}
-
-		_, twirpErr := twirpClients.Messages.UpdateInboxMessage(userCtx, req)
-		_, connectErr := connectClients.Messages.UpdateInboxMessage(userCtx, req)
-
-		check(t, connect.CodeNotFound, twirpErr, connectErr)
-	})
-
 	t.Run("already exists", func(t *testing.T) {
-		push := func(title string) *user.PushInboxMessageRequest {
-			return &user.PushInboxMessageRequest{
-				Recipient: "core://user/tester",
-				Payload: &newsdoc.Document{
-					Uuid:  "3b482036-39fb-584d-8477-000000000098",
-					Type:  "core/inbox-message",
-					Uri:   "message://inbox/parity",
-					Title: title,
-				},
+		create := func(text string) *user.CreateCommentRequest {
+			return &user.CreateCommentRequest{
+				Uuid:         "c0000000-0000-4000-8000-000000000090",
+				ThreadUuid:   "b0000000-0000-4000-8000-000000000090",
+				DocumentUuid: "a0000000-0000-4000-8000-000000000090",
+				Kind:         "se.ecms.user.comments.factcheck",
+				Payload:      rpcCommentPayload(text),
 			}
 		}
 
-		_, err := twirpClients.Messages.PushInboxMessage(userCtx, push("Parity"))
-		test.Mustf(t, err, "push the original")
+		_, err := twirpClients.Comments.CreateComment(userCtx, create("Parity"))
+		test.Mustf(t, err, "create the original")
 
-		_, twirpErr := twirpClients.Messages.PushInboxMessage(userCtx, push("Parity, edited"))
-		_, connectErr := connectClients.Messages.PushInboxMessage(userCtx, push("Parity, edited"))
+		_, twirpErr := twirpClients.Comments.CreateComment(userCtx, create("Parity, edited"))
+		_, connectErr := connectClients.Comments.CreateComment(userCtx, create("Parity, edited"))
 
 		check(t, connect.CodeAlreadyExists, twirpErr, connectErr)
 	})
