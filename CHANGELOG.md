@@ -4,7 +4,7 @@ All notable changes to elephant-user from v1.0.0 onwards are documented here.
 Entries are derived from the release tags; the linked pull requests hold the
 detail. Earlier history is not reconstructed.
 
-## [v1.13.0] - Unreleased
+## [v1.13.0] - 2026-12-08
 
 **Breaking (comments and configuration API):** the eight comment RPCs and
 the seven configuration RPCs are no longer served at
