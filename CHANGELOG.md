@@ -23,7 +23,8 @@ Changes:
 - `Comments` and `Configuration` move to `elephant.user.v1` as
   `CommentsService` and `ConfigurationService`, served on Connect only;
   `Settings` and `Messages` stay on both stacks.
-- Dependency upgrades: elephant-api to v0.35.0.
+- Dependency upgrades: elephant-api to v0.35.0 and the runtime image to
+  alpine 3.25.
 
 ## [v1.12.0] - 2026-12-07
 
