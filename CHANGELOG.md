@@ -4,6 +4,28 @@ All notable changes to elephant-user from v1.0.0 onwards are documented here.
 Entries are derived from the release tags; the linked pull requests hold the
 detail. Earlier history is not reconstructed.
 
+## [v1.13.0] - Unreleased
+
+**Breaking (comments and configuration API):** the eight comment RPCs and
+the seven configuration RPCs are no longer served at
+`/twirp/elephant.user.Comments/`, `/elephant.user.Comments/`,
+`/twirp/elephant.user.Configuration/` or `/elephant.user.Configuration/`.
+They are at `/elephant.user.v1.CommentsService/` and
+`/elephant.user.v1.ConfigurationService/`, Connect (and gRPC) only, with the
+same request and response shapes. Callers switch to the `userv1connect`
+clients of elephant-api; the bootstrap call in
+[Common operations](docs/ops.md#common-operations) and the bruno collection
+follow. The `rpc_*` metrics label them `CommentsService` and
+`ConfigurationService`.
+
+Changes:
+
+- `Comments` and `Configuration` move to `elephant.user.v1` as
+  `CommentsService` and `ConfigurationService`, served on Connect only;
+  `Settings` and `Messages` stay on both stacks. (#121)
+- Dependency upgrades: elephant-api to v0.35.0 and the runtime image to
+  alpine 3.25. (#121)
+
 ## [v1.12.0] - 2026-12-07
 
 **Breaking (inbox API):** the inbox moves from the `Messages` service to

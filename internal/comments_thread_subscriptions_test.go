@@ -7,7 +7,6 @@ import (
 
 	"connectrpc.com/connect"
 	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
-	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephant-user/internal"
 	"github.com/ttab/elephantine/test"
 )
@@ -68,12 +67,12 @@ func TestCommentsThreadSubscriptions(t *testing.T) {
 	post := func(c context.Context, uuid string, mentions ...string) {
 		t.Helper()
 
-		_, err := eu.Comments.CreateComment(c, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(c, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:         uuid,
 			ThreadUuid:   thread,
 			DocumentUuid: doc,
 			Payload:      rpcCommentPayload("Comment", mentions...),
-		})
+		}))
 		test.Mustf(t, err, "post %s", uuid)
 	}
 
@@ -214,10 +213,10 @@ func TestCommentsThreadSubscriptions(t *testing.T) {
 	t.Run("an edit subscribes its author again", func(t *testing.T) {
 		unsubscribe(aliceCtx, "alice")
 
-		_, err := eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(aliceCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment3,
 			Payload: rpcCommentPayload("Edited"),
-		})
+		}))
 		test.Mustf(t, err, "edit alice's comment")
 
 		expectStrings(t, []string{threadTuple},
@@ -236,15 +235,15 @@ func TestCommentsThreadSubscriptions(t *testing.T) {
 			commentClaims("carol", "user doc_admin", "Carol")))
 
 		_, err := eu.Comments.DeleteComment(adminCtx,
-			&user.DeleteCommentRequest{Uuid: comment4})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment4}))
 		test.Mustf(t, err, "delete bob's comment as carol")
 
 		_, err = eu.Comments.ResolveThread(carolCtx,
-			&user.ResolveThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "resolve the thread as carol")
 
 		_, err = eu.Comments.ReopenThread(carolCtx,
-			&user.ReopenThreadRequest{Uuid: thread})
+			connect.NewRequest(&userv1.ReopenThreadRequest{Uuid: thread}))
 		test.Mustf(t, err, "reopen the thread as carol")
 
 		test.Equalf(t, 0, len(subscriptions(carolCtx)),

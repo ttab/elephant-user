@@ -305,16 +305,15 @@ func TestService(t *testing.T) {
 }
 
 type TestElephantUser struct {
-	JWTKey        *ecdsa.PrivateKey
-	Messages      user.Messages
-	Settings      user.Settings
-	Configuration user.Configuration
-	Comments      user.Comments
-	// Notifications is a Connect client whatever the stack: the service
-	// has no Twirp mount.
+	JWTKey   *ecdsa.PrivateKey
+	Messages user.Messages
+	Settings user.Settings
+	// Configuration, Comments, Notifications and Inbox are Connect
+	// clients whatever the stack: the v1 services have no Twirp mount.
+	Configuration userv1connect.ConfigurationServiceClient
+	Comments      userv1connect.CommentsServiceClient
 	Notifications userv1connect.NotificationsServiceClient
-	// Inbox is a Connect client whatever the stack, like Notifications.
-	Inbox userv1connect.InboxServiceClient
+	Inbox         userv1connect.InboxServiceClient
 	// Repository is the stand-in for elephant-repository that answers
 	// the comments service's permission lookups.
 	Repository *repositoryStub
@@ -388,24 +387,21 @@ func bearerContext(ctx context.Context, token string) context.Context {
 }
 
 type serviceClients struct {
-	Messages      user.Messages
-	Settings      user.Settings
-	Configuration user.Configuration
-	Comments      user.Comments
+	Messages user.Messages
+	Settings user.Settings
 }
 
-// newClients builds the four service clients for a stack. Both return the
-// plain service interfaces, so the tests do not know which one they got.
+// newClients builds the clients of the dual stack services for a stack.
+// Both return the plain service interfaces, so the tests do not know which
+// one they got.
 func newClients(
 	stack rpcStack, client *http.Client, baseURL string,
 	opts ...connect.ClientOption,
 ) serviceClients {
 	if stack == stackTwirp {
 		return serviceClients{
-			Messages:      user.NewMessagesProtobufClient(baseURL, client),
-			Settings:      user.NewSettingsProtobufClient(baseURL, client),
-			Configuration: user.NewConfigurationProtobufClient(baseURL, client),
-			Comments:      user.NewCommentsProtobufClient(baseURL, client),
+			Messages: user.NewMessagesProtobufClient(baseURL, client),
+			Settings: user.NewSettingsProtobufClient(baseURL, client),
 		}
 	}
 
@@ -417,10 +413,6 @@ func newClients(
 		Messages: userconnect.NewMessagesServiceClient(
 			client, baseURL, opts...),
 		Settings: userconnect.NewSettingsServiceClient(
-			client, baseURL, opts...),
-		Configuration: userconnect.NewConfigurationServiceClient(
-			client, baseURL, opts...),
-		Comments: userconnect.NewCommentsServiceClient(
 			client, baseURL, opts...),
 	}
 }
@@ -572,20 +564,26 @@ func startElephantUser(
 
 	clients := newClients(stack, client, baseURL)
 
-	// The notifications and inbox services are Connect only, so their
-	// clients are the same on both stacks.
+	// The v1 services are Connect only, so their clients are the same on
+	// both stacks.
+	v1Opts := connect.WithInterceptors(rpc.PropagateHeaders())
+
+	configuration := userv1connect.NewConfigurationServiceClient(
+		client, baseURL, v1Opts)
+	comments := userv1connect.NewCommentsServiceClient(
+		client, baseURL, v1Opts)
 	notifications := userv1connect.NewNotificationsServiceClient(
-		client, baseURL, connect.WithInterceptors(rpc.PropagateHeaders()))
+		client, baseURL, v1Opts)
 	inbox := userv1connect.NewInboxServiceClient(
-		client, baseURL, connect.WithInterceptors(rpc.PropagateHeaders()))
+		client, baseURL, v1Opts)
 
 	return TestElephantUser{
 		StopApplication: stopApplication,
 		JWTKey:          jwtKey,
 		Messages:        clients.Messages,
 		Settings:        clients.Settings,
-		Configuration:   clients.Configuration,
-		Comments:        clients.Comments,
+		Configuration:   configuration,
+		Comments:        comments,
 		Notifications:   notifications,
 		Inbox:           inbox,
 		Repository:      repository,

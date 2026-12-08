@@ -13,10 +13,10 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
+	userv1 "github.com/ttab/elephant-api/elephant/user/v1"
 	"github.com/ttab/elephant-api/newsdoc"
 	"github.com/ttab/elephant-api/repository"
 	"github.com/ttab/elephant-api/repository/repositoryconnect"
-	"github.com/ttab/elephant-api/user"
 	"github.com/ttab/elephantine"
 	"github.com/ttab/elephantine/rpc"
 	"github.com/ttab/elephantine/test"
@@ -172,7 +172,7 @@ func rpcCommentPayload(text string, mentions ...string) *newsdoc.Document {
 	}
 }
 
-func commentUUIDs(comments []*user.Comment) []string {
+func commentUUIDs(comments []*userv1.Comment) []string {
 	out := make([]string, len(comments))
 	for i, c := range comments {
 		out[i] = c.Uuid
@@ -181,7 +181,7 @@ func commentUUIDs(comments []*user.Comment) []string {
 	return out
 }
 
-func threadUUIDs(threads []*user.CommentThread) []string {
+func threadUUIDs(threads []*userv1.CommentThread) []string {
 	out := make([]string, len(threads))
 	for i, c := range threads {
 		out[i] = c.Uuid
@@ -248,23 +248,28 @@ func TestCommentsService(t *testing.T) {
 	create := func(
 		ctx context.Context, id, thread, document string,
 		payload *newsdoc.Document,
-	) (*user.CreateCommentResponse, error) {
-		return eu.Comments.CreateComment(ctx, &user.CreateCommentRequest{
+	) (*userv1.CreateCommentResponse, error) {
+		res, err := eu.Comments.CreateComment(ctx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:         id,
 			ThreadUuid:   thread,
 			DocumentUuid: document,
 			Kind:         "se.ecms.user.comments.factcheck",
 			Payload:      payload,
-		})
+		}))
+		if err != nil {
+			return nil, err //nolint:wrapcheck
+		}
+
+		return res.Msg, nil
 	}
 
-	getThread := func(ctx context.Context, id string) *user.CommentThread {
+	getThread := func(ctx context.Context, id string) *userv1.CommentThread {
 		t.Helper()
 
-		res, err := eu.Comments.GetThread(ctx, &user.GetThreadRequest{Uuid: id})
+		res, err := eu.Comments.GetThread(ctx, connect.NewRequest(&userv1.GetThreadRequest{Uuid: id}))
 		test.Mustf(t, err, "get thread %s", id)
 
-		return res.Thread
+		return res.Msg.Thread
 	}
 
 	t.Run("create a thread", func(t *testing.T) {
@@ -349,21 +354,21 @@ func TestCommentsService(t *testing.T) {
 		_, err = create(bobCtx, comment3, threadA1, "", nil)
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
-		_, err = eu.Comments.GetThread(bobCtx, &user.GetThreadRequest{Uuid: "nope"})
+		_, err = eu.Comments.GetThread(bobCtx, connect.NewRequest(&userv1.GetThreadRequest{Uuid: "nope"}))
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 	})
 
 	t.Run("kind not in reverse domain notation", func(t *testing.T) {
-		createWithKind := func(
-			thread, document, kind string,
-		) (*user.CreateCommentResponse, error) {
-			return eu.Comments.CreateComment(bobCtx, &user.CreateCommentRequest{
+		createWithKind := func(thread, document, kind string) error {
+			_, err := eu.Comments.CreateComment(bobCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 				Uuid:         comment3,
 				ThreadUuid:   thread,
 				DocumentUuid: document,
 				Kind:         kind,
 				Payload:      rpcCommentPayload("Bad kind."),
-			})
+			}))
+
+			return err //nolint:wrapcheck
 		}
 
 		for _, kind := range []string{
@@ -371,7 +376,7 @@ func TestCommentsService(t *testing.T) {
 			"comments.factcheck",
 			"se.ecms.user.comments.FactCheck",
 		} {
-			_, err := createWithKind(threadB1, docA, kind)
+			err := createWithKind(threadB1, docA, kind)
 			test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
 			test.Equalf(t, "kind", rpc.Meta(err)["argument"],
@@ -380,10 +385,10 @@ func TestCommentsService(t *testing.T) {
 
 		// The kind is ignored on an existing thread, but a bad one is
 		// still refused.
-		_, err := createWithKind(threadA1, "", "factcheck")
+		err := createWithKind(threadA1, "", "factcheck")
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
-		_, err = eu.Comments.GetThread(bobCtx, &user.GetThreadRequest{Uuid: threadB1})
+		_, err = eu.Comments.GetThread(bobCtx, connect.NewRequest(&userv1.GetThreadRequest{Uuid: threadB1}))
 		test.IsRPCError(t, err, connect.CodeNotFound)
 	})
 
@@ -407,55 +412,55 @@ func TestCommentsService(t *testing.T) {
 	})
 
 	t.Run("update by the author", func(t *testing.T) {
-		res, err := eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+		res, err := eu.Comments.UpdateComment(aliceCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment1,
 			Payload: rpcCommentPayload("Checked, never mind."),
-		})
+		}))
 		test.Mustf(t, err, "update own comment")
 
-		test.Equalf(t, 0, len(res.Comment.Mentioned),
+		test.Equalf(t, 0, len(res.Msg.Comment.Mentioned),
 			"mentions derived again from the new payload")
 
-		if !parseRFC3339(t, res.Comment.Updated).After(
-			parseRFC3339(t, res.Comment.Created)) {
+		if !parseRFC3339(t, res.Msg.Comment.Updated).After(
+			parseRFC3339(t, res.Msg.Comment.Created)) {
 			t.Fatalf("expected updated %s to be later than created %s",
-				res.Comment.Updated, res.Comment.Created)
+				res.Msg.Comment.Updated, res.Msg.Comment.Created)
 		}
 	})
 
 	t.Run("update by another", func(t *testing.T) {
-		_, err := eu.Comments.UpdateComment(bobCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(bobCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment1,
 			Payload: rpcCommentPayload("Not mine."),
-		})
+		}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 	})
 
 	t.Run("update of an unknown comment", func(t *testing.T) {
-		_, err := eu.Comments.UpdateComment(bobCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(bobCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment5,
 			Payload: rpcCommentPayload("Nobody."),
-		})
+		}))
 		test.IsRPCError(t, err, connect.CodeNotFound)
 	})
 
 	t.Run("delete by another without doc_admin", func(t *testing.T) {
 		_, err := eu.Comments.DeleteComment(aliceCtx,
-			&user.DeleteCommentRequest{Uuid: comment2})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment2}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 	})
 
 	t.Run("delete by another with doc_admin", func(t *testing.T) {
 		_, err := eu.Comments.DeleteComment(adminCtx,
-			&user.DeleteCommentRequest{Uuid: comment2})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment2}))
 		test.Mustf(t, err, "delete as admin")
 	})
 
 	t.Run("update of a deleted comment", func(t *testing.T) {
-		_, err := eu.Comments.UpdateComment(bobCtx, &user.UpdateCommentRequest{
+		_, err := eu.Comments.UpdateComment(bobCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment2,
 			Payload: rpcCommentPayload("Too late."),
-		})
+		}))
 		test.IsRPCError(t, err, connect.CodeFailedPrecondition)
 	})
 
@@ -465,11 +470,11 @@ func TestCommentsService(t *testing.T) {
 		test.Mustf(t, err, "create a comment to delete")
 
 		_, err = eu.Comments.DeleteComment(bobCtx,
-			&user.DeleteCommentRequest{Uuid: comment3})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment3}))
 		test.Mustf(t, err, "delete own comment")
 
 		_, err = eu.Comments.DeleteComment(bobCtx,
-			&user.DeleteCommentRequest{Uuid: comment5})
+			connect.NewRequest(&userv1.DeleteCommentRequest{Uuid: comment5}))
 		test.IsRPCError(t, err, connect.CodeNotFound)
 	})
 
@@ -493,44 +498,44 @@ func TestCommentsService(t *testing.T) {
 			"payload for a live comment")
 
 		_, err := eu.Comments.GetThread(bobCtx,
-			&user.GetThreadRequest{Uuid: threadB1})
+			connect.NewRequest(&userv1.GetThreadRequest{Uuid: threadB1}))
 		test.IsRPCError(t, err, connect.CodeNotFound)
 	})
 
 	t.Run("resolve and reopen", func(t *testing.T) {
 		res, err := eu.Comments.ResolveThread(bobCtx,
-			&user.ResolveThreadRequest{Uuid: threadA1})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: threadA1}))
 		test.Mustf(t, err, "resolve the thread")
 
-		test.Equalf(t, false, res.Thread.Resolved == "", "resolved timestamp")
-		test.Equalf(t, bob, res.Thread.ResolvedBy, "resolved by")
-		test.Equalf(t, 0, len(res.Thread.Comments),
+		test.Equalf(t, false, res.Msg.Thread.Resolved == "", "resolved timestamp")
+		test.Equalf(t, bob, res.Msg.Thread.ResolvedBy, "resolved by")
+		test.Equalf(t, 0, len(res.Msg.Thread.Comments),
 			"resolve answers without comments")
 
 		list, err := eu.Comments.ListThreads(bobCtx,
-			&user.ListThreadsRequest{DocumentUuid: docA})
+			connect.NewRequest(&userv1.ListThreadsRequest{DocumentUuid: docA}))
 		test.Mustf(t, err, "list open threads")
-		test.Equalf(t, 0, len(list.Threads), "resolved thread left out")
+		test.Equalf(t, 0, len(list.Msg.Threads), "resolved thread left out")
 
-		list, err = eu.Comments.ListThreads(bobCtx, &user.ListThreadsRequest{
+		list, err = eu.Comments.ListThreads(bobCtx, connect.NewRequest(&userv1.ListThreadsRequest{
 			DocumentUuid:    docA,
 			IncludeResolved: true,
-		})
+		}))
 		test.Mustf(t, err, "list all threads")
-		expectStrings(t, []string{threadA1}, threadUUIDs(list.Threads),
+		expectStrings(t, []string{threadA1}, threadUUIDs(list.Msg.Threads),
 			"resolved thread included")
 
 		reopened, err := eu.Comments.ReopenThread(aliceCtx,
-			&user.ReopenThreadRequest{Uuid: threadA1})
+			connect.NewRequest(&userv1.ReopenThreadRequest{Uuid: threadA1}))
 		test.Mustf(t, err, "reopen the thread")
 
-		test.Equalf(t, "", reopened.Thread.Resolved, "open again")
-		test.Equalf(t, "", reopened.Thread.ResolvedBy, "no resolver")
-		test.Equalf(t, 0, len(reopened.Thread.Comments),
+		test.Equalf(t, "", reopened.Msg.Thread.Resolved, "open again")
+		test.Equalf(t, "", reopened.Msg.Thread.ResolvedBy, "no resolver")
+		test.Equalf(t, 0, len(reopened.Msg.Thread.Comments),
 			"reopen answers without comments")
 
 		_, err = eu.Comments.ResolveThread(bobCtx,
-			&user.ResolveThreadRequest{Uuid: threadA1})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: threadA1}))
 		test.Mustf(t, err, "resolve the thread again")
 
 		posted, err := create(aliceCtx, comment4, threadA1, "",
@@ -541,7 +546,7 @@ func TestCommentsService(t *testing.T) {
 			"a post reopens a resolved thread")
 
 		_, err = eu.Comments.ResolveThread(bobCtx,
-			&user.ResolveThreadRequest{Uuid: threadB1})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: threadB1}))
 		test.IsRPCError(t, err, connect.CodeNotFound)
 	})
 
@@ -551,36 +556,36 @@ func TestCommentsService(t *testing.T) {
 		test.Mustf(t, err, "start a second thread")
 
 		list, err := eu.Comments.ListThreads(aliceCtx,
-			&user.ListThreadsRequest{DocumentUuid: docA})
+			connect.NewRequest(&userv1.ListThreadsRequest{DocumentUuid: docA}))
 		test.Mustf(t, err, "list threads")
 
-		expectStrings(t, []string{threadA2, threadA1}, threadUUIDs(list.Threads),
+		expectStrings(t, []string{threadA2, threadA1}, threadUUIDs(list.Msg.Threads),
 			"most recently updated first")
 		expectStrings(t, []string{comment1, comment2, comment3, comment4},
-			commentUUIDs(list.Threads[1].Comments),
+			commentUUIDs(list.Msg.Threads[1].Comments),
 			"each thread with its comments, oldest first")
-		test.Equalf(t, int64(2), list.Threads[1].LiveComments,
+		test.Equalf(t, int64(2), list.Msg.Threads[1].LiveComments,
 			"live comments")
 
-		_, err = eu.Comments.UpdateComment(aliceCtx, &user.UpdateCommentRequest{
+		_, err = eu.Comments.UpdateComment(aliceCtx, connect.NewRequest(&userv1.UpdateCommentRequest{
 			Uuid:    comment4,
 			Payload: rpcCommentPayload("One more thing, edited."),
-		})
+		}))
 		test.Mustf(t, err, "edit in the first thread")
 
 		list, err = eu.Comments.ListThreads(aliceCtx,
-			&user.ListThreadsRequest{DocumentUuid: docA})
+			connect.NewRequest(&userv1.ListThreadsRequest{DocumentUuid: docA}))
 		test.Mustf(t, err, "list threads again")
 
-		expectStrings(t, []string{threadA1, threadA2}, threadUUIDs(list.Threads),
+		expectStrings(t, []string{threadA1, threadA2}, threadUUIDs(list.Msg.Threads),
 			"an edit moves its thread first")
 
 		list, err = eu.Comments.ListThreads(aliceCtx,
-			&user.ListThreadsRequest{DocumentUuid: docB})
+			connect.NewRequest(&userv1.ListThreadsRequest{DocumentUuid: docB}))
 		test.Mustf(t, err, "list threads on a document without any")
-		test.Equalf(t, 0, len(list.Threads), "no threads")
+		test.Equalf(t, 0, len(list.Msg.Threads), "no threads")
 
-		_, err = eu.Comments.ListThreads(aliceCtx, &user.ListThreadsRequest{})
+		_, err = eu.Comments.ListThreads(aliceCtx, connect.NewRequest(&userv1.ListThreadsRequest{}))
 		test.IsRPCError(t, err, connect.CodeInvalidArgument)
 	})
 
@@ -606,11 +611,11 @@ func TestCommentsService(t *testing.T) {
 		test.Mustf(t, err, "post where bob may write")
 
 		_, err = eu.Comments.GetThread(aliceCtx,
-			&user.GetThreadRequest{Uuid: threadRefused})
+			connect.NewRequest(&userv1.GetThreadRequest{Uuid: threadRefused}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 		_, err = eu.Comments.ListThreads(aliceCtx,
-			&user.ListThreadsRequest{DocumentUuid: docRefused})
+			connect.NewRequest(&userv1.ListThreadsRequest{DocumentUuid: docRefused}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 		thread := getThread(aliceCtx, threadReadOnly)
@@ -626,12 +631,12 @@ func TestCommentsService(t *testing.T) {
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 
 		_, err = eu.Comments.ResolveThread(aliceCtx,
-			&user.ResolveThreadRequest{Uuid: threadReadOnly})
+			connect.NewRequest(&userv1.ResolveThreadRequest{Uuid: threadReadOnly}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 
-		_, err = eu.Comments.DeleteComment(adminCtx, &user.DeleteCommentRequest{
+		_, err = eu.Comments.DeleteComment(adminCtx, connect.NewRequest(&userv1.DeleteCommentRequest{
 			Uuid: "c0000000-0000-4000-8000-000000000011",
-		})
+		}))
 		test.Mustf(t, err, "delete as an admin who may write")
 
 		_, err = create(aliceCtx, "c0000000-0000-4000-8000-000000000013",
@@ -642,10 +647,10 @@ func TestCommentsService(t *testing.T) {
 
 	t.Run("missing user scope", func(t *testing.T) {
 		_, err := eu.Comments.GetThread(noScopeCtx,
-			&user.GetThreadRequest{Uuid: threadA1})
+			connect.NewRequest(&userv1.GetThreadRequest{Uuid: threadA1}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 
-		_, err = eu.Comments.ListMentions(noScopeCtx, &user.ListMentionsRequest{})
+		_, err = eu.Comments.ListMentions(noScopeCtx, connect.NewRequest(&userv1.ListMentionsRequest{}))
 		test.IsRPCError(t, err, connect.CodePermissionDenied)
 	})
 }
@@ -680,12 +685,12 @@ func TestCommentsMentions(t *testing.T) {
 			mentions = []string{bo}
 		}
 
-		_, err := eu.Comments.CreateComment(aliceCtx, &user.CreateCommentRequest{
+		_, err := eu.Comments.CreateComment(aliceCtx, connect.NewRequest(&userv1.CreateCommentRequest{
 			Uuid:         id,
 			ThreadUuid:   thread,
 			DocumentUuid: doc,
 			Payload:      rpcCommentPayload(fmt.Sprintf("Comment %d", i), mentions...),
-		})
+		}))
 		test.Mustf(t, err, "create comment %d", i)
 
 		if i != 2 {
@@ -695,12 +700,12 @@ func TestCommentsMentions(t *testing.T) {
 
 	slices.Reverse(ids)
 
-	first, err := eu.Comments.ListMentions(annaCtx, &user.ListMentionsRequest{Size: 2})
+	first, err := eu.Comments.ListMentions(annaCtx, connect.NewRequest(&userv1.ListMentionsRequest{Size: 2}))
 	test.Mustf(t, err, "list the newest mentions")
 
 	got := make([]string, 0, len(ids))
 
-	for _, m := range first.Mentions {
+	for _, m := range first.Msg.Mentions {
 		got = append(got, m.CommentUuid)
 
 		test.Equalf(t, thread, m.ThreadUuid, "thread of the mention")
@@ -709,43 +714,41 @@ func TestCommentsMentions(t *testing.T) {
 		test.Equalf(t, "Alice Andersson", m.AuthorName, "author name")
 	}
 
-	test.Equalf(t, 2, len(first.Mentions), "page size")
+	test.Equalf(t, 2, len(first.Msg.Mentions), "page size")
 
-	rest, err := eu.Comments.ListMentions(annaCtx, &user.ListMentionsRequest{
-		Before: first.Mentions[1].Created,
-	})
+	rest, err := eu.Comments.ListMentions(annaCtx, connect.NewRequest(&userv1.ListMentionsRequest{
+		Before: first.Msg.Mentions[1].Created,
+	}))
 	test.Mustf(t, err, "list the next page")
 
-	for _, m := range rest.Mentions {
+	for _, m := range rest.Msg.Mentions {
 		got = append(got, m.CommentUuid)
 	}
 
 	expectStrings(t, ids, got, "the caller's mentions, newest first")
 
-	none, err := eu.Comments.ListMentions(carlCtx, &user.ListMentionsRequest{})
+	none, err := eu.Comments.ListMentions(carlCtx, connect.NewRequest(&userv1.ListMentionsRequest{}))
 	test.Mustf(t, err, "list mentions for someone never mentioned")
-	test.Equalf(t, 0, len(none.Mentions), "only the caller's own mentions")
+	test.Equalf(t, 0, len(none.Msg.Mentions), "only the caller's own mentions")
 
-	_, err = eu.Comments.ListMentions(annaCtx, &user.ListMentionsRequest{Size: -1})
+	_, err = eu.Comments.ListMentions(annaCtx, connect.NewRequest(&userv1.ListMentionsRequest{Size: -1}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 
-	_, err = eu.Comments.ListMentions(annaCtx, &user.ListMentionsRequest{
+	_, err = eu.Comments.ListMentions(annaCtx, connect.NewRequest(&userv1.ListMentionsRequest{
 		Before: "yesterday",
-	})
+	}))
 	test.IsRPCError(t, err, connect.CodeInvalidArgument)
 }
 
 // TestCommentsUnauthenticated checks that a call without a token is
-// unauthenticated on both stacks.
+// unauthenticated.
 func TestCommentsUnauthenticated(t *testing.T) {
 	eu := startElephantUser(t)
 
-	for _, stack := range []rpcStack{stackTwirp, stackConnect} {
-		clients := newClients(stack, eu.Client, eu.BaseURL)
+	_, err := eu.Comments.GetThread(t.Context(),
+		connect.NewRequest(&userv1.GetThreadRequest{
+			Uuid: "b0000000-0000-4000-8000-000000000001",
+		}))
 
-		_, err := clients.Comments.GetThread(t.Context(),
-			&user.GetThreadRequest{Uuid: "b0000000-0000-4000-8000-000000000001"})
-
-		test.IsRPCError(t, err, connect.CodeUnauthenticated)
-	}
+	test.IsRPCError(t, err, connect.CodeUnauthenticated)
 }

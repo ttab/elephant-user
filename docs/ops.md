@@ -20,8 +20,8 @@ signal that shows each one. It does not explain how the code is built
 One process with three halves that fail independently:
 
 - **The API** — the Twirp and Connect services for settings documents, key-value properties,
-  system messages, comments on repository documents and schema
-  configuration, and the Connect-only inbox and notification feed, the feed
+  and system messages, and the Connect-only comments on repository
+  documents, schema configuration, inbox and notification feed, the feed
   with its long-lived streams, all against Postgres. Stateless; every replica serves everything,
   and an open stream is held by the replica it landed on until it ends.
   The comments RPCs also ask elephant-repository for the caller's permission
@@ -71,7 +71,7 @@ does not need to.
 | Postgres, direct connection (`CONN_STRING`) | LISTEN/NOTIFY, and all queries unless a bouncer is configured | startup fails on the initial ping; at runtime every query fails and the `postgres` readiness entry reports it, but the probe stays green (see below) |
 | Postgres via PgBouncer (`BOUNCER_CONN_STRING`, optional) | all queries when configured | same as above for queries; LISTEN is unaffected because it never goes through the bouncer |
 | OIDC provider (`OIDC_CONFIG`) | discovery document and JWKS at startup, key refresh afterwards | startup fails; a running replica keeps validating with cached keys until a key rotates |
-| elephant-repository (`REPOSITORY_ENDPOINT`, optional) | the caller's permissions on a document, for every `Comments` RPC but `ListMentions` | unset, those RPCs answer `permission_denied`; unreachable, `internal`, counted in `elephant_user_permission_lookups_total{outcome="error"}` |
+| elephant-repository (`REPOSITORY_ENDPOINT`, optional) | the caller's permissions on a document, for every `CommentsService` RPC but `ListMentions` | unset, those RPCs answer `permission_denied`; unreachable, `internal`, counted in `elephant_user_permission_lookups_total{outcome="error"}` |
 | An active config generation with all three usages | validating `UpdateDocument`, `SendMessage`, `CreateComment`, `UpdateComment` | an RPC whose usage has no active schema fails as `internal`; readiness reports `schemas` failing but stays green |
 
 Truly required to start: Postgres and the OIDC provider. Truly required to
@@ -83,17 +83,20 @@ the lookup counter.
 
 | Port | Default | What is on it |
 |---|---|---|
-| API | `:1080` (`ADDR`) | `POST /twirp/elephant.user.<Service>/<Method>` (Twirp) and `POST /elephant.user.<Service>/<Method>` (Connect, also gRPC) for `Settings`, `Messages`, `Comments`, `Configuration`; Connect only for the two v1 services (below); `GET /health/alive`, `GET /version` |
+| API | `:1080` (`ADDR`) | `POST /twirp/elephant.user.<Service>/<Method>` (Twirp) and `POST /elephant.user.<Service>/<Method>` (Connect, also gRPC) for `Settings` and `Messages`; Connect only for the four v1 services (below); `GET /health/alive`, `GET /version` |
 | API, TLS | `:1443` (`TLS_ADDR`), only when `TLS_CERT_PATH` is set | the same, over TLS |
 | Profile | `:1081` (`PROFILE_ADDR`) | `GET /health/ready`, `GET /metrics`, `/debug/pprof/*`, `/debug/vars`, `/debug/bom` |
 
-`NotificationsService` and `InboxService` are served on Connect only, at
+`CommentsService`, `ConfigurationService`, `NotificationsService` and
+`InboxService` are served on Connect only, at
+`POST /elephant.user.v1.CommentsService/<Method>`,
+`POST /elephant.user.v1.ConfigurationService/<Method>`,
 `POST /elephant.user.v1.NotificationsService/<Method>` and
 `POST /elephant.user.v1.InboxService/<Method>`.
 
 The plain listener speaks HTTP/1.1 and HTTP/2. An ingress in front of the
 service has to route both the `/twirp/` prefix and the bare
-`/elephant.user.` prefix, or Connect callers get the ingress's 404. The
+`/elephant.user.` prefix (which covers `/elephant.user.v1.`), or Connect callers get the ingress's 404. The
 profile port is internal and unauthenticated; it must not be exposed.
 
 ## Long-lived connections
@@ -495,14 +498,14 @@ credentials that has `user` only. If neither, the ACL really does not grant
 the caller the document.
 
 Signal: `elephant_user_permission_lookups_total` not moving while
-`rpc_requests_total{service="Comments"}` does means the endpoint is unset;
+`rpc_requests_total{service="CommentsService"}` does means the endpoint is unset;
 `outcome="denied"` rising means tokens without a document scope.
 
 Action: set `REPOSITORY_ENDPOINT`, or grant the client `doc_read` (or the
 document scope it should have) in Keycloak. A refusal is cached for 30 s, so
 a fixed token is let in within that window.
 
-### Comments RPCs fail with an internal error while the rest of the API works
+### CommentsService RPCs fail with an internal error while the rest of the API works
 
 The permission lookup is failing: the repository is down, unreachable,
 answering errors, or slower than the 5 s client timeout. Failed lookups are
@@ -725,7 +728,7 @@ constraint sets as `spec` strings, `usage` set to `SCHEMA_USAGE_SETTINGS`,
 `SCHEMA_USAGE_INBOX` and `SCHEMA_USAGE_COMMENTS`, and `activate: true`:
 
 ```sh
-curl -sS -X POST "$USER_API/twirp/elephant.user.Configuration/RegisterConfigGeneration" \
+curl -sS -X POST "$USER_API/elephant.user.v1.ConfigurationService/RegisterConfigGeneration" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d @generation.json
 ```
@@ -775,7 +778,7 @@ Scopes and what they grant:
 
 | Scope | Grants |
 |---|---|
-| `user` | `Settings`, `Messages` and `InboxService` on the caller's own data, shared docs and inbox messages to its org or units; sending messages to a user; `Comments`, with a document permission; `NotificationsService` but `Ingest` |
+| `user` | `Settings`, `Messages` and `InboxService` on the caller's own data, shared docs and inbox messages to its org or units; sending messages to a user; `CommentsService`, with a document permission; `NotificationsService` but `Ingest` |
 | `doc_admin` | writing settings documents owned by, and sending inbox messages to, an org or unit the caller belongs to; deleting another author's comment on a document the caller may write |
 | `schema_admin` | registering and activating config generations, toggling deprecations |
 | `schema_read` | reading generations, schemas and deprecations |
@@ -829,6 +832,6 @@ unauthenticated and internal only.
 - **No readiness entry for the repository.** An unset or unreachable
   `REPOSITORY_ENDPOINT` shows only in the comments RPCs and
   `elephant_user_permission_lookups_total`.
-- **Twirp is still served.** The `/twirp/` mount goes in the next major
-  release, once `rpc_protocol_responses_total{protocol="twirp"}` is zero for
+- **Twirp is still served** for `Settings` and `Messages`. The `/twirp/`
+  mount goes in the next major release, once `rpc_protocol_responses_total{protocol="twirp"}` is zero for
   every method and the remaining `client_id`s have been told.

@@ -41,8 +41,8 @@ and the replica is validating against the previous one.
 ## RPC
 
 From elephantine; identical labels on every service in the fleet. `service`
-is the short name (`Settings`, `Messages`, `Comments`, `Configuration`,
-`NotificationsService`), `method` the RPC,
+is the short name (`Settings`, `Messages`, `CommentsService`,
+`ConfigurationService`, `NotificationsService`, `InboxService`), `method` the RPC,
 `customer` the empty string (this service runs in an isolated environment per
 customer and does not label by org).
 
