@@ -11,7 +11,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ttab/elephant-api v0.35.0
-	github.com/ttab/elephantine v0.33.0
+	github.com/ttab/elephantine v0.34.0
 	github.com/ttab/eltest v0.6.0
 	github.com/ttab/mage v0.17.1
 	github.com/ttab/newsdoc v1.1.0
